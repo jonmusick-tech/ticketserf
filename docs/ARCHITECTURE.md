@@ -9,7 +9,7 @@ TicketSerf is three pieces that can be run separately.
 - `#/home` shows
 - `#/event/:id` seat map and purchase
 - `#/fan` tickets and the rotating gate code
-- `#/artist` events, rules, passes, payouts
+- `#/artist` concert switcher, setup, duplicates, rules, passes, payouts
 - `#/venue` seat maps, staff, entry counts
 - `#/gate` scanner
 - `#/claim/:token` friend claim

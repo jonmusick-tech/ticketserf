@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { bigVenues, capacityOf, findSeat } from "../../shared/maps.mjs";
+import { faceForSeat } from "../../shared/concerts.mjs";
 import { splitFace } from "../../shared/settlement.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -159,6 +160,7 @@ function hydrate(state) {
     event.promoterBps ??= 500;
     event.venueFlatLamports ??= 0;
     event.promoterFlatLamports ??= 0;
+    event.saleStatus ??= "on-sale";
     if (!event.seats.length) event.mapId ??= event.venueId;
   }
   const seeded = seedState();
@@ -676,6 +678,7 @@ function buySeat(state, body) {
   const event = state.events.find((e) => e.id === body.eventId);
   if (!event) throw new Error("No such event.");
   if (event.cancelled) throw new Error("This event was cancelled.");
+  if (event.saleStatus === "draft") throw new Error("This show is still a draft.");
   if (event.saleMode === "draw" && body.payment !== "draw" && body.payment !== "comp") {
     throw new Error("This one is a drawing. Enter the draw; do not race the page.");
   }
@@ -693,6 +696,7 @@ function buySeat(state, body) {
   if (countsTowardLimit && walletCount >= event.maxPerWallet) throw new Error("This wallet already has its share.");
   if (countsTowardLimit && idCount >= event.maxPerIdentity) throw new Error("This identity already has its share.");
 
+  const face = faceForSeat(event, seat);
   const ticket = {
     id: uid("tix"),
     eventId: event.id,
@@ -702,7 +706,7 @@ function buySeat(state, body) {
     owner: body.owner,
     ownerLabel: body.ownerLabel || body.owner,
     status: "active",
-    facePaidLamports: event.facePriceLamports,
+    facePaidLamports: face,
     listPriceLamports: 0,
     identityHash: hash,
     punchedAt: null,
@@ -722,7 +726,7 @@ function buySeat(state, body) {
     stripeConnectedAccount: body.charges?.[seat.id]?.connectedAccount || null,
     payoutHoldUntil: body.charges?.[seat.id]?.holdUntil || null,
     protocolFeeLamports: event.protocolFeeLamports,
-    chargeLamports: event.facePriceLamports + event.protocolFeeLamports,
+    chargeLamports: face + event.protocolFeeLamports,
   };
   const waiting = state.waitlist.find((entry) => entry.eventId === event.id && entry.owner === body.owner && entry.status === "offered" && entry.offeredSeatId === seat.id);
   if (waiting) waiting.status = "fulfilled";
@@ -730,9 +734,9 @@ function buySeat(state, body) {
   state.tickets.push(ticket);
   const method = body.payment === "sol" ? "sol" : stripeMode() === "test" ? "card" : "dry-run";
   if (method === "dry-run") {
-    console.log(`[dry-run] card checkout for ${ticket.id} amount_lamports=${event.facePriceLamports + event.protocolFeeLamports}`);
+    console.log(`[dry-run] card checkout for ${ticket.id} amount_lamports=${face + event.protocolFeeLamports}`);
   }
-  const shares = splitFace(event.facePriceLamports, event);
+  const shares = splitFace(face, event);
   console.log(`[dry-run] bubblegum mint at purchase ticket=${ticket.id} leaf=${ticket.compressedLeaf} tree=unset`);
   console.log(`[dry-run] split artist=${shares.artistShare} venue=${shares.venueShare} promoter=${shares.promoterShare}`);
   state.sales.push({
@@ -740,7 +744,7 @@ function buySeat(state, body) {
     eventId: event.id,
     ticketId: ticket.id,
     buyer: body.owner,
-    amountLamports: event.facePriceLamports + event.protocolFeeLamports,
+    amountLamports: face + event.protocolFeeLamports,
     method,
     artistLamports: shares.artistShare,
     venueLamports: shares.venueShare,
@@ -820,7 +824,9 @@ const server = http.createServer(async (req, res) => {
         const seatIds = Array.isArray(body.seatIds) && body.seatIds.length ? body.seatIds : body.seatId ? [body.seatId] : [];
         body.charges = {};
         for (const seatId of seatIds) {
-          body.charges[seatId] = await stripeDestinationCharge(event, event.facePriceLamports + event.protocolFeeLamports);
+          const venue = ledger.venues.find((item) => item.id === event.venueId);
+          const seat = event.seats.find((item) => item.id === seatId) || (venue ? findSeat(venue, seatId) : null);
+          body.charges[seatId] = await stripeDestinationCharge(event, faceForSeat(event, seat) + event.protocolFeeLamports);
         }
       }
       const tickets = buyMany(ledger, body);

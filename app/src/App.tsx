@@ -7,11 +7,13 @@ import { adjacentSuggestions, buySeat, buySeats, claimTicket, createClaim, event
 import { cancelSummary, executeDueSweeps, scheduleSweep, undoSweep, venueSeatCount } from "./lib/sweeps";
 import { mintCostEstimate } from "../../shared/costs.mjs";
 import { settlementReport } from "../../shared/settlement.mjs";
-import { capacityOf, seatsInSection } from "../../shared/maps.mjs";
+import { capacityOf, findSeat, seatsInSection } from "../../shared/maps.mjs";
+import { faceForSeat } from "../../shared/concerts.mjs";
+import { ConcertSetup, ConcertSwitcher } from "./ConcertDesk";
 import { SeatMap } from "./SeatMap";
 import { SweepConfirm } from "./SweepConfirm";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
-import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
+import { allIn, formatSol, formatUsdFromLamports } from "./lib/seed";
 import type { ClaimRecord, EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
 import { addPasskey, clearSoftWallet, ensureSoftWallet, getSoftWallet } from "./lib/wallet";
 
@@ -338,6 +340,12 @@ export default function App() {
               return s;
             });
           }}
+          onVenue={async (venue) => {
+            await mutate("/api/venues", venue, (s) => {
+              s.venues = s.venues.filter((item) => item.id !== venue.id).concat(venue);
+              return s;
+            });
+          }}
           onRules={async (id, patch) => {
             await mutate("/api/events/rules", { id, patch }, (s) => {
               const ev = s.events.find((e) => e.id === id);
@@ -494,7 +502,7 @@ function Home({ state, onOpen }: { state: LedgerState; onOpen: (id: string) => v
         </p>
       </section>
       <div className="grid">
-        {state.events.map((event) => (
+        {state.events.filter((event) => event.saleStatus !== "draft").map((event) => (
           <article className="card" key={event.id}>
             <img
               className="ticket-art"
@@ -510,7 +518,7 @@ function Home({ state, onOpen }: { state: LedgerState; onOpen: (id: string) => v
             />
             <h2>{event.title}</h2>
             <p className="muted">{event.venueName} · {event.saleMode === "draw" ? "drawing" : "open sale"} · {event.resaleMode} resale</p>
-            <p className="price">{formatUsdFromLamports(allIn(event.facePriceLamports, event.protocolFeeLamports))} all-in</p>
+            <p className="price">{event.priceTiers?.length ? "from " : ""}{formatUsdFromLamports(allIn(event.facePriceLamports, event.protocolFeeLamports))} all-in</p>
             <p className="muted">The price is the price. {formatSol(event.facePriceLamports)} face + {formatSol(event.protocolFeeLamports)} dust fee</p>
             <button className="btn primary" onClick={() => onOpen(event.id)}>See seats</button>
           </article>
@@ -543,6 +551,10 @@ function EventPage(props: {
   const unit = allIn(event.facePriceLamports, event.protocolFeeLamports);
   const sectionSeats = props.venue && sectionId ? seatsInSection(props.venue, sectionId) : event.seats;
   const suggestions = adjacentSuggestions(event, seatIds, remaining, sectionSeats);
+  const checkoutLamports = seatIds.reduce((sum, seatId) => {
+    const seat = event.seats.find((item) => item.id === seatId) || (props.venue ? findSeat(props.venue, seatId) : null);
+    return sum + allIn(faceForSeat(event, seat), event.protocolFeeLamports);
+  }, 0);
 
   function toggle(id: string) {
     setSeatIds((current) => {
@@ -556,8 +568,9 @@ function EventPage(props: {
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>{event.title}</h1>
       <p className="muted">{event.artistName} at {event.venueName}. Limit {event.maxPerWallet} per wallet, {event.maxPerIdentity} per identity. This wallet can still take {remaining}.</p>
-      <p className="price">{formatUsdFromLamports(unit)} all-in, before anyone invents a convenience.</p>
+      <p className="price">{event.priceTiers?.length ? "from " : ""}{formatUsdFromLamports(unit)} all-in, before anyone invents a convenience.</p>
       <p className="muted">The price is the price.</p>
+      {event.saleStatus === "draft" ? <p className="banner warn">This show is still a draft. It is not on sale.</p> : null}
       {!props.online ? <p className="banner warn">Buying needs a connection. You can look at the map. The checkout waits for the radio.</p> : null}
       <p className="muted" data-testid="refund-policy">{refundPolicyText(event)}</p>
       {event.cancelled ? <p className="banner warn">{event.cancelFeeBearer === "buyer" ? "This show was cancelled. The refund is the ticket price minus the processing fee." : "This show was cancelled. Tickets are refunded in full."}</p> : null}
@@ -583,7 +596,7 @@ function EventPage(props: {
           <p className="muted">Hot rooms get a hat, not a footrace. {event.drawEntries.length} entries so far.</p>
           <button className="btn primary" disabled={!props.online} onClick={props.onDraw}>Enter the drawing</button>
         </div>
-      ) : (
+      ) : event.saleStatus === "draft" ? null : (
         <>
           <SeatMap event={event} venue={props.venue} seatIds={seatIds} remaining={remaining} onToggle={toggle} />
           <p className="muted">{openCount} seats still unsold. A serf can count. Pick up to {remaining} for one checkout.</p>
@@ -598,7 +611,7 @@ function EventPage(props: {
             </div>
           ) : null}
           <p className="price" data-testid="checkout-total">
-            {seatIds.length} seat{seatIds.length === 1 ? "" : "s"} · {formatUsdFromLamports(unit * seatIds.length)} all-in
+            {seatIds.length} seat{seatIds.length === 1 ? "" : "s"} · {formatUsdFromLamports(event.priceTiers?.length ? checkoutLamports : unit * seatIds.length)} all-in
           </p>
           <p className="muted">{seatIds.length ? seatIds.join(", ") : "No seats selected."}</p>
           <div className="row">
@@ -869,17 +882,21 @@ function ArtistPage(props: {
   email: string;
   setEmail: (v: string) => void;
   onLogin: () => void;
-  onCreate: (event: EventRecord) => void;
+  onCreate: (event: EventRecord) => void | Promise<void>;
+  onVenue: (venue: VenueMap) => void | Promise<void>;
   onRules: (id: string, patch: Partial<EventRecord>) => void;
   onPass: (eventId: string, owner: string) => void;
   onAirdrop: (artistId: string, owner: string) => void;
   onSweep: (body: { kind: "cancel" | "payout" | "freeze"; actor: string; confirmName: string; eventId: string; summary: string }) => void;
   onUndo: (sweepId: string) => void;
 }) {
-  const [title, setTitle] = useState("Northline Assembly — Late Set");
   const [passTo, setPassTo] = useState("");
+  const [selectedId, setSelectedId] = useState(props.state.events[0]?.id || "");
+  const [setup, setSetup] = useState<"new" | "duplicate" | null>(null);
   const sales = props.state.sales;
   const payout = sales.reduce((n, s) => n + s.amountLamports, 0);
+  const selected = props.state.events.find((event) => event.id === selectedId) || props.state.events[0];
+  const deskState = selected ? { ...props.state, events: [selected] } : props.state;
   return (
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>Artist desk</h1>
@@ -890,41 +907,38 @@ function ArtistPage(props: {
           <button className="btn primary" onClick={props.onLogin}>Open artist desk</button>
         </div>
       )}
+      <ConcertSwitcher state={props.state} selectedId={selected?.id || ""} onSelect={setSelectedId} />
+      <div className="row">
+        <button className="btn primary" type="button" onClick={() => setSetup("new")}>+ Set up concert</button>
+        <button className="btn" type="button" disabled={!selected} onClick={() => setSetup("duplicate")}>Duplicate concert</button>
+        {selected?.saleStatus === "draft" ? (
+          <button className="btn" type="button" onClick={() => props.onRules(selected.id, { saleStatus: "on-sale" })}>Put on sale</button>
+        ) : null}
+      </div>
+      {setup ? (
+        <ConcertSetup
+          state={props.state}
+          source={setup === "duplicate" ? selected : null}
+          onSaveVenue={props.onVenue}
+          onCreate={async (event) => {
+            await props.onCreate(event);
+            setSelectedId(event.id);
+          }}
+          onClose={() => setSetup(null)}
+        />
+      ) : null}
       <div className="stats">
         <div className="stat"><b>{sales.length}</b><span className="muted">sales</span></div>
         <div className="stat"><b>{formatSol(payout)}</b><span className="muted">gross all-in</span></div>
         <div className="stat"><b>{props.state.tickets.filter((t) => t.status === "in_venue").length}</b><span className="muted">inside</span></div>
       </div>
       <div className="card stack">
-        <h2>New event</h2>
-        <label>Title<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-        <button className="btn primary" onClick={() => {
-          const base = seedState().events[0];
-          props.onCreate({
-            ...base,
-            id: `evt-${Date.now()}`,
-            title,
-            artistName: "Northline Assembly",
-            artistId: "northline",
-            soldSeatIds: [],
-            drawEntries: [],
-            artSeed: title.toLowerCase(),
-            fullRefundUntil: base.startsAt - 2 * 24 * 3600_000,
-            partialRefundUntil: base.startsAt - 12 * 3600_000,
-            partialRefundBps: 5_000,
-            feeBearer: "buyer",
-            cancelFeeBearer: "artist",
-            escrowClaimed: false,
-          });
-        }}>Create event and seat map</button>
-        <p className="muted">Admin authority can be a Squads vault. This demo uses the desk wallet and documents the multisig handoff.</p>
-      </div>
-      <div className="card stack">
         <h2>Resale rules</h2>
-        {props.state.events.map((event) => (
+        {deskState.events.map((event) => (
           <div className="row" key={event.id}>
             <span>{event.title}</span>
             <select
+              aria-label={`Resale rules for ${event.title}`}
               value={event.resaleMode}
               onChange={(e) => props.onRules(event.id, { resaleMode: e.target.value as EventRecord["resaleMode"] })}
             >
@@ -936,15 +950,15 @@ function ArtistPage(props: {
           </div>
         ))}
       </div>
-      <GateRules state={props.state} onRules={props.onRules} />
-      <RefundDesk state={props.state} onRules={props.onRules} onSweep={props.onSweep} onUndo={props.onUndo} actor={props.session?.label || "artist"} />
-      <DeskExtras state={props.state} onRules={props.onRules} onSweep={props.onSweep} actor={props.session?.label || "artist"} />
+      <GateRules state={deskState} onRules={props.onRules} />
+      <RefundDesk state={deskState} onRules={props.onRules} onSweep={props.onSweep} onUndo={props.onUndo} actor={props.session?.label || "artist"} />
+      <DeskExtras state={deskState} onRules={props.onRules} onSweep={props.onSweep} actor={props.session?.label || "artist"} />
       <div className="card stack">
         <h2>Backstage pass and loyalty upgrade</h2>
-        <label>Fan wallet<input value={passTo} onChange={(e) => setPassTo(e.target.value)} placeholder={props.session?.address || ""} /></label>
+        <label>Fan wallet<input value={passTo} onChange={(e) => setPassTo(e.target.value)} /></label>
         <div className="row">
-          <button className="btn" onClick={() => props.onPass(props.state.events[0].id, passTo || props.session?.address || "")}>Issue backstage pass</button>
-          <button className="btn" onClick={() => props.onAirdrop("lantern-hours", passTo || props.session?.address || "")}>Airdrop upgrade if loyal</button>
+          <button className="btn" onClick={() => props.onPass(selected?.id || props.state.events[0].id, passTo || props.session?.address || "")}>Issue backstage pass</button>
+          <button className="btn" onClick={() => props.onAirdrop(selected?.artistId || "lantern-hours", passTo || props.session?.address || "")}>Airdrop upgrade if loyal</button>
         </div>
       </div>
     </section>

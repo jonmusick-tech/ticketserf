@@ -2,6 +2,8 @@ export type Role = "fan" | "artist" | "venue" | "gate";
 
 export type ResaleMode = "open" | "cap" | "face" | "locked";
 export type SaleMode = "open" | "draw";
+export type SaleStatus = "draft" | "on-sale";
+export type ConcertStatus = "draft" | "on sale" | "sold out" | "canceled";
 export type TicketKind = "seat" | "ga" | "backstage" | "upgrade";
 export type TicketStatus = "active" | "listed" | "punched" | "void" | "in_venue" | "out_on_pass";
 export type ReentryMode = "off" | "unlimited" | "capped";
@@ -15,6 +17,13 @@ export interface Seat {
   label: string;
   kind: TicketKind;
   priceLamports: number;
+}
+
+export interface PriceTier {
+  id: string;
+  name: string;
+  priceLamports: number;
+  sections: string[];
 }
 
 export interface SeatSection {
@@ -74,6 +83,8 @@ export interface EventRecord {
   cancelPendingUntil?: number;
   transfersFrozen?: boolean;
   saleMode: SaleMode;
+  saleStatus?: SaleStatus;
+  priceTiers?: PriceTier[];
   cancelled: boolean;
   mapId?: string;
   artistBps?: number;

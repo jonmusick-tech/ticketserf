@@ -43,10 +43,100 @@ test("fan can sign in, buy a seat, and see a rotating gate code", async ({ page 
 test("artist desk can create an event and set resale rules", async ({ page }) => {
   await page.goto("/#/artist");
   await page.getByRole("button", { name: "Open artist desk" }).click();
-  await page.getByRole("button", { name: "Create event and seat map" }).click();
-  await expect(page.getByText("Northline Assembly — Late Set").first()).toBeVisible();
-  await page.locator("select").first().selectOption("cap");
-  await expect(page.locator("select").first()).toHaveValue("cap");
+  await page.getByRole("button", { name: "+ Set up concert" }).click();
+  await page.getByLabel("Concert title").fill("Northline Assembly — Late Set");
+  await page.getByLabel("Venue", { exact: true }).selectOption("harborlight");
+  await page.getByRole("button", { name: "Put on sale" }).click();
+  await expect(page.getByTestId("concert-switcher").getByText("Northline Assembly — Late Set")).toBeVisible();
+  await page.getByLabel("Resale rules for Northline Assembly — Late Set").selectOption("cap");
+  await expect(page.getByLabel("Resale rules for Northline Assembly — Late Set")).toHaveValue("cap");
+});
+
+test("artist desk sets up, duplicates, and switches concerts", async ({ page, request }) => {
+  await page.goto("/#/artist");
+  await page.getByRole("button", { name: "Open artist desk" }).click();
+  const switcher = page.getByTestId("concert-switcher");
+  await expect(switcher.getByRole("button", { name: /Lantern Hours — Night Windows/ })).toContainText("on sale");
+  await expect(switcher.getByRole("button", { name: /Lantern Hours — Night Windows/ })).toContainText("0 sold");
+
+  await page.getByRole("button", { name: "+ Set up concert" }).click();
+  const form = page.getByTestId("concert-form");
+  await form.getByLabel("Concert title").fill("Northline Assembly — Draft Night");
+  await form.getByLabel("Venue", { exact: true }).selectOption("new");
+  await form.getByLabel("New venue name").fill("Side Room");
+  await form.getByLabel("CSV or seat map").fill("section,row,number,kind\nORCH,A,1,seat");
+  await form.getByRole("button", { name: "Import venue" }).click();
+  await expect(form.getByLabel("Venue", { exact: true })).not.toHaveValue("new");
+  await form.getByLabel("Price for ORCH").fill("0.0500");
+  await form.getByLabel("Voluntary return processing fee").selectOption("artist");
+  await form.getByLabel("Cancelled show refund").selectOption("artist");
+  await form.getByRole("button", { name: "Save draft" }).click();
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ })).toContainText("draft");
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ })).toContainText("0 sold");
+
+  await page.goto("/#/home");
+  await expect(page.getByRole("heading", { name: "Northline Assembly — Draft Night" })).toHaveCount(0);
+
+  await page.goto("/#/artist");
+  const openDesk = page.getByRole("button", { name: "Open artist desk" });
+  if (await openDesk.count()) await openDesk.click();
+  await switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ }).click();
+  await page.getByRole("button", { name: "Put on sale" }).click();
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ })).toContainText("on sale");
+
+  const state = await (await request.get(`${API}/api/state`)).json();
+  const draft = state.events.find((event: { title: string }) => event.title === "Northline Assembly — Draft Night");
+  expect(draft.saleStatus).toBe("on-sale");
+  expect(draft.feeBearer).toBe("artist");
+  expect(draft.priceTiers[0].priceLamports).toBe(50_000_000);
+  const bought = await request.post(`${API}/api/buy`, {
+    data: {
+      eventId: draft.id,
+      seatId: "ORCH-A1",
+      owner: "tour-fan",
+      ownerLabel: "tour-fan",
+      email: "tour-fan@example.test",
+      payment: "card",
+    },
+  });
+  expect(bought.ok()).toBeTruthy();
+  const ticket = (await bought.json()).ticket;
+  expect(ticket.facePaidLamports).toBe(50_000_000);
+
+  await page.reload();
+  if (await page.getByRole("button", { name: "Open artist desk" }).count()) {
+    await page.getByRole("button", { name: "Open artist desk" }).click();
+  }
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ })).toContainText("sold out");
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ })).toContainText("1 sold");
+
+  await switcher.getByRole("button", { name: /Northline Assembly — Draft Night/ }).click();
+  await page.getByRole("button", { name: "Duplicate concert" }).click();
+  const copy = page.getByTestId("concert-form");
+  await copy.getByLabel("Concert title").fill("Northline Assembly — Tour Stop");
+  await copy.getByLabel("Venue", { exact: true }).selectOption("meadow-demo");
+  await expect(copy.getByText("demo layout inspired by, not an official seat chart")).toBeVisible();
+  await copy.getByLabel("Concert date").fill("2027-06-12");
+  await copy.getByLabel("Concert time").fill("19:30");
+  await copy.getByRole("button", { name: "Save draft" }).click();
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Tour Stop/ })).toContainText("draft");
+  await expect(switcher.getByRole("button", { name: /Northline Assembly — Tour Stop/ })).toContainText("0 sold");
+
+  const after = await (await request.get(`${API}/api/state`)).json();
+  const tour = after.events.find((event: { title: string }) => event.title === "Northline Assembly — Tour Stop");
+  expect(tour.venueId).toBe("meadow-demo");
+  expect(tour.feeBearer).toBe("artist");
+  expect(tour.cancelFeeBearer).toBe("artist");
+  expect(tour.soldSeatIds).toEqual([]);
+  expect(tour.seats).toEqual([]);
+  expect(new Date(tour.startsAt).getHours()).toBe(19);
+
+  await request.post(`${API}/api/events/cancel`, { data: { eventId: "copper-foundry" } });
+  await page.reload();
+  if (await page.getByRole("button", { name: "Open artist desk" }).count()) {
+    await page.getByRole("button", { name: "Open artist desk" }).click();
+  }
+  await expect(switcher.getByRole("button", { name: /Copper Kite — Small Room, Loud Night/ })).toContainText("canceled");
 });
 
 test("venue desk can import a CSV seat map and assign gate staff", async ({ page }) => {

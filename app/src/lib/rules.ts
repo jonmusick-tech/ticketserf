@@ -2,6 +2,7 @@ import type { ClaimRecord, EventRecord, GateLabel, LedgerState, RefundRecord, Se
 import { sha256Hex } from "./identity";
 import { formatUsdFromLamports, seedState } from "./seed";
 import { capacityOf, findSeat } from "../../../shared/maps.mjs";
+import { faceForSeat } from "../../../shared/concerts.mjs";
 import { splitFace } from "../../../shared/settlement.mjs";
 
 function uid(prefix: string): string {
@@ -48,6 +49,7 @@ export function hydrateLedger(state: LedgerState): LedgerState {
     event.promoterBps ??= 500;
     event.venueFlatLamports ??= 0;
     event.promoterFlatLamports ??= 0;
+    event.saleStatus ??= "on-sale";
     if (event.mapId) {
       const venue = state.venues.find((item) => item.id === event.venueId);
       if (venue?.sections?.length) event.seats = [];
@@ -337,6 +339,7 @@ export async function buySeat(
   const event = state.events.find((e) => e.id === opts.eventId);
   if (!event) throw new Error("No such event.");
   if (event.cancelled) throw new Error("This event was cancelled.");
+  if (event.saleStatus === "draft") throw new Error("This show is still a draft.");
   if (event.saleMode === "draw" && opts.payment !== "draw" && opts.payment !== "comp") {
     throw new Error("This one is a drawing. Enter the draw; do not race the page.");
   }
@@ -358,6 +361,7 @@ export async function buySeat(
   if (countsTowardLimit && walletCount >= event.maxPerWallet) throw new Error("This wallet already has its share.");
   if (countsTowardLimit && identityCount >= event.maxPerIdentity) throw new Error("This identity already has its share.");
 
+  const face = faceForSeat(event, seat);
   const ticket: TicketRecord = {
     id: uid("tix"),
     eventId: event.id,
@@ -367,7 +371,7 @@ export async function buySeat(
     owner: opts.owner,
     ownerLabel: opts.ownerLabel,
     status: "active",
-    facePaidLamports: event.facePriceLamports,
+    facePaidLamports: face,
     listPriceLamports: 0,
     identityHash,
     punchedAt: null,
@@ -393,19 +397,21 @@ export async function buySeat(
     eventId: event.id,
     ticketId: ticket.id,
     buyer: opts.owner,
-    amountLamports: event.facePriceLamports + event.protocolFeeLamports,
+    amountLamports: face + event.protocolFeeLamports,
     method: opts.payment === "card" ? "card" : opts.payment === "sol" ? "sol" : "dry-run",
     at: Date.now(),
-    ...splitFields(event),
+    ...splitFields(event, face),
   });
   return state;
 }
 
 export function seatOnEvent(state: LedgerState, event: EventRecord, seatId: string): Seat | null {
   const explicit = event.seats.find((seat) => seat.id === seatId);
-  if (explicit) return explicit;
   const venue = state.venues.find((item) => item.id === event.venueId);
-  return venue ? findSeat(venue, seatId) : null;
+  const seat = explicit || (venue ? findSeat(venue, seatId) : null);
+  if (!seat) return null;
+  if (!event.priceTiers?.length) return seat;
+  return { ...seat, priceLamports: faceForSeat(event, seat) };
 }
 
 export function eventCapacity(state: LedgerState, event: EventRecord): number {
@@ -414,8 +420,8 @@ export function eventCapacity(state: LedgerState, event: EventRecord): number {
   return venue ? capacityOf(venue) : 0;
 }
 
-function splitFields(event: EventRecord) {
-  const shares = splitFace(event.facePriceLamports, event);
+function splitFields(event: EventRecord, face = event.facePriceLamports) {
+  const shares = splitFace(face, event);
   return {
     artistLamports: shares.artistShare,
     venueLamports: shares.venueShare,
