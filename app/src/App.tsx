@@ -3,7 +3,13 @@ import { ticketDataUri } from "./lib/art";
 import { DEMO_ONLY, fetchState, loadGateCache, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
 import { buildGatePayload, consumeScan, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
-import { adjacentSuggestions, buySeat, buySeats, cancelEventAndRefund, claimEscrow, claimTicket, createClaim, gateLabel, joinWaitlist, listTicket, payoutHoldUntil, refundPolicyText, refundQuote, returnTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { adjacentSuggestions, buySeat, buySeats, claimTicket, createClaim, eventCapacity, gateLabel, joinWaitlist, listTicket, payoutHoldUntil, refundPolicyText, refundQuote, returnTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { cancelSummary, executeDueSweeps, scheduleSweep, undoSweep, venueSeatCount } from "./lib/sweeps";
+import { mintCostEstimate } from "../../shared/costs.mjs";
+import { settlementReport } from "../../shared/settlement.mjs";
+import { capacityOf, seatsInSection } from "../../shared/maps.mjs";
+import { SeatMap } from "./SeatMap";
+import { SweepConfirm } from "./SweepConfirm";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
 import type { ClaimRecord, EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
@@ -43,6 +49,10 @@ export default function App() {
 
   async function refresh() {
     const next = await fetchState();
+    if (DEMO_ONLY || next.health?.mode === "rehearsal") {
+      executeDueSweeps(next.state);
+      saveRehearsal(next.state);
+    }
     setState(next.state);
     setHealth(next.health);
   }
@@ -193,6 +203,8 @@ export default function App() {
       {view === "event" && event && (
         <EventPage
           event={event}
+          venue={state.venues.find((item) => item.id === event.venueId)}
+          capacity={eventCapacity(state, event)}
           session={session}
           email={email}
           setEmail={setEmail}
@@ -341,11 +353,14 @@ export default function App() {
               return buySeat(s, { eventId, seatId, owner, ownerLabel: owner, email: owner, payment: "comp" });
             });
           }}
-          onCancel={async (eventId) => {
-            await mutate("/api/events/cancel", { eventId }, (s) => cancelEventAndRefund(s, eventId));
+          onSweep={async (body) => {
+            await mutate("/api/sweeps/schedule", body, (s) => {
+              scheduleSweep(s, body);
+              return s;
+            });
           }}
-          onClaimEscrow={async (eventId) => {
-            await mutate("/api/escrow/claim", { eventId }, (s) => claimEscrow(s, eventId));
+          onUndo={async (sweepId) => {
+            await mutate("/api/sweeps/undo", { sweepId, actor: session?.label || "artist" }, (s) => undoSweep(s, sweepId, session?.label || "artist"));
           }}
           onAirdrop={async (artistId, owner) => {
             await mutate("/api/airdrop", { artistId, owner }, async (s) => {
@@ -369,11 +384,14 @@ export default function App() {
           email={email}
           setEmail={setEmail}
           onLogin={() => login("venue")}
-          onImport={async (venue) => {
-            await mutate("/api/venues", venue, (s) => {
-              s.venues = s.venues.filter((v) => v.id !== venue.id).concat(venue);
+          onSweep={async (body) => {
+            await mutate("/api/sweeps/schedule", body, (s) => {
+              scheduleSweep(s, body);
               return s;
             });
+          }}
+          onUndo={async (sweepId) => {
+            await mutate("/api/sweeps/undo", { sweepId, actor: session?.label || "venue" }, (s) => undoSweep(s, sweepId, session?.label || "venue"));
           }}
           onStaff={async (eventId, staff) => {
             await mutate("/api/gate/assign", { eventId, staff }, (s) => {
@@ -504,6 +522,8 @@ function Home({ state, onOpen }: { state: LedgerState; onOpen: (id: string) => v
 
 function EventPage(props: {
   event: EventRecord;
+  venue: VenueMap | undefined;
+  capacity: number;
   session: Session | null;
   email: string;
   setEmail: (v: string) => void;
@@ -517,10 +537,12 @@ function EventPage(props: {
 }) {
   const { event } = props;
   const [seatIds, setSeatIds] = useState<string[]>([]);
+  const [sectionId, setSectionId] = useState<string | null>(null);
   const remaining = Math.max(0, event.maxPerWallet - props.held);
-  const open = event.seats.filter((s) => !event.soldSeatIds.includes(s.id));
+  const openCount = Math.max(0, props.capacity - event.soldSeatIds.length);
   const unit = allIn(event.facePriceLamports, event.protocolFeeLamports);
-  const suggestions = adjacentSuggestions(event, seatIds, remaining);
+  const sectionSeats = props.venue && sectionId ? seatsInSection(props.venue, sectionId) : event.seats;
+  const suggestions = adjacentSuggestions(event, seatIds, remaining, sectionSeats);
 
   function toggle(id: string) {
     setSeatIds((current) => {
@@ -540,7 +562,7 @@ function EventPage(props: {
       <p className="muted" data-testid="refund-policy">{refundPolicyText(event)}</p>
       {event.cancelled ? <p className="banner warn">{event.cancelFeeBearer === "buyer" ? "This show was cancelled. The refund is the ticket price minus the processing fee." : "This show was cancelled. Tickets are refunded in full."}</p> : null}
       {props.waitlistNote ? <p className="banner warn">{props.waitlistNote}</p> : null}
-      {open.length === 0 && event.saleMode !== "draw" ? (
+      {openCount === 0 && event.saleMode !== "draw" ? (
         <div className="card stack">
           <h2>Sold out</h2>
           <p className="muted">Join the waitlist. Returned seats go to the list in order, then to general sale.</p>
@@ -563,23 +585,8 @@ function EventPage(props: {
         </div>
       ) : (
         <>
-          <div className="seatmap">
-            {event.seats.map((seat) => {
-              const sold = event.soldSeatIds.includes(seat.id);
-              const picked = seatIds.includes(seat.id);
-              return (
-                <button
-                  key={seat.id}
-                  className={`seat ${sold ? "sold" : ""} ${picked ? "picked" : ""}`}
-                  disabled={sold || (!picked && seatIds.length >= remaining)}
-                  onClick={() => toggle(seat.id)}
-                >
-                  {seat.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="muted">{open.length} seats still unsold. A serf can count. Pick up to {remaining} for one checkout.</p>
+          <SeatMap event={event} venue={props.venue} seatIds={seatIds} remaining={remaining} onToggle={toggle} />
+          <p className="muted">{openCount} seats still unsold. A serf can count. Pick up to {remaining} for one checkout.</p>
           {suggestions.length > 0 ? (
             <div className="row">
               <span className="muted">Sit together:</span>
@@ -866,8 +873,8 @@ function ArtistPage(props: {
   onRules: (id: string, patch: Partial<EventRecord>) => void;
   onPass: (eventId: string, owner: string) => void;
   onAirdrop: (artistId: string, owner: string) => void;
-  onCancel: (eventId: string) => void;
-  onClaimEscrow: (eventId: string) => void;
+  onSweep: (body: { kind: "cancel" | "payout" | "freeze"; actor: string; confirmName: string; eventId: string; summary: string }) => void;
+  onUndo: (sweepId: string) => void;
 }) {
   const [title, setTitle] = useState("Northline Assembly — Late Set");
   const [passTo, setPassTo] = useState("");
@@ -930,7 +937,8 @@ function ArtistPage(props: {
         ))}
       </div>
       <GateRules state={props.state} onRules={props.onRules} />
-      <RefundDesk state={props.state} onRules={props.onRules} onCancel={props.onCancel} onClaim={props.onClaimEscrow} />
+      <RefundDesk state={props.state} onRules={props.onRules} onSweep={props.onSweep} onUndo={props.onUndo} actor={props.session?.label || "artist"} />
+      <DeskExtras state={props.state} onRules={props.onRules} onSweep={props.onSweep} actor={props.session?.label || "artist"} />
       <div className="card stack">
         <h2>Backstage pass and loyalty upgrade</h2>
         <label>Fan wallet<input value={passTo} onChange={(e) => setPassTo(e.target.value)} placeholder={props.session?.address || ""} /></label>
@@ -949,12 +957,15 @@ function VenuePage(props: {
   email: string;
   setEmail: (v: string) => void;
   onLogin: () => void;
-  onImport: (venue: VenueMap) => void;
+  onSweep: (body: { kind: "import" | "delete-venue"; actor: string; confirmName: string; venueId?: string; payload?: VenueMap; summary: string }) => void;
+  onUndo: (sweepId: string) => void;
   onStaff: (eventId: string, staff: string) => void;
   onRules: (id: string, patch: Partial<EventRecord>) => void;
 }) {
   const [csv, setCsv] = useState("section,row,number,kind\nORCH,C,1,seat\nORCH,C,2,seat\nLAWN,GA,1,ga");
   const [staff, setStaff] = useState("gate-demo");
+  const [pendingImport, setPendingImport] = useState<VenueMap | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<VenueMap | null>(null);
   const admitted = props.state.punches.filter((p) => p.result === "admitted").length;
   return (
     <section className="stack" style={{ marginTop: 24 }}>
@@ -975,7 +986,9 @@ function VenuePage(props: {
           <article className="card" key={venue.id}>
             <h3>{venue.name}</h3>
             <p className="muted">{venue.city} · {venue.numbering}</p>
-            <p>{venue.seats.length} seats</p>
+            <p>{capacityOf(venue).toLocaleString()} seats</p>
+            {venue.layoutNote ? <p className="muted">{venue.layoutNote}. Inspired by {venue.inspiredBy}.</p> : null}
+            {venue.id.startsWith("venue-") ? <button className="btn" onClick={() => setPendingDelete(venue)}>Delete this map</button> : null}
           </article>
         ))}
       </div>
@@ -990,7 +1003,7 @@ function VenuePage(props: {
             const label = kind === "ga" ? `${section}-${number}` : `${section}-${row}${number}`;
             return { id: label || `S${i}`, section, row, number, label, kind: (kind as "seat" | "ga") || "seat", priceLamports: 40_000_000 };
           });
-          props.onImport({
+          setPendingImport({
             id: `venue-${Date.now()}`,
             name: "Imported Room",
             city: "Somewhere with a loading dock",
@@ -998,12 +1011,58 @@ function VenuePage(props: {
             seats,
           });
         }}>Import CSV</button>
+        {pendingImport ? (
+          <SweepConfirm
+            title="Import this seat map"
+            expectedName={pendingImport.name}
+            lines={[
+              `${pendingImport.seats.length} seats will be added as ${pendingImport.name}.`,
+              "Sold seats are not touched. You can undo during the short grace window.",
+            ]}
+            confirmLabel="Review import"
+            onCancel={() => setPendingImport(null)}
+            onConfirm={(typed) => {
+              props.onSweep({
+                kind: "import",
+                actor: props.session?.label || "venue",
+                confirmName: typed,
+                payload: pendingImport,
+                summary: `Import ${pendingImport.seats.length} seats into ${pendingImport.name}.`,
+              });
+              setPendingImport(null);
+            }}
+          />
+        ) : null}
       </div>
       <div className="card stack">
         <h2>Assign gate staff</h2>
         <label>Staff id<input value={staff} onChange={(e) => setStaff(e.target.value)} /></label>
         <button className="btn" onClick={() => props.onStaff(props.state.events[0].id, staff)}>Add to door list</button>
       </div>
+      {pendingDelete ? (
+        <SweepConfirm
+          title="Delete this seat map"
+          expectedName={pendingDelete.name}
+          lines={[
+            `${venueSeatCount(pendingDelete)} seats will be removed from ${pendingDelete.name}.`,
+            "A room with sold seats cannot be deleted. You can undo during the short grace window.",
+          ]}
+          confirmLabel="Review delete"
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={(typed) => {
+            props.onSweep({
+              kind: "delete-venue",
+              actor: props.session?.label || "venue",
+              confirmName: typed,
+              venueId: pendingDelete.id,
+              summary: `Delete ${venueSeatCount(pendingDelete)} seats from ${pendingDelete.name}.`,
+            });
+            setPendingDelete(null);
+          }}
+        />
+      ) : null}
+      <PendingSweeps state={props.state} onUndo={props.onUndo} />
+      <AuditLog state={props.state} />
       <GateRules state={props.state} onRules={props.onRules} />
       <RefundDesk state={props.state} onRules={props.onRules} />
     </section>
@@ -1013,9 +1072,15 @@ function VenuePage(props: {
 function RefundDesk(props: {
   state: LedgerState;
   onRules: (id: string, patch: Partial<EventRecord>) => void;
-  onCancel?: (eventId: string) => void;
-  onClaim?: (eventId: string) => void;
+  onSweep?: (body: { kind: "cancel" | "payout" | "freeze"; actor: string; confirmName: string; eventId: string; summary: string }) => void;
+  onUndo?: (sweepId: string) => void;
+  actor?: string;
 }) {
+  const [cancelId, setCancelId] = useState<string | null>(null);
+  const [payoutId, setPayoutId] = useState<string | null>(null);
+  const cancelEvent = props.state.events.find((event) => event.id === cancelId) || null;
+  const payoutEvent = props.state.events.find((event) => event.id === payoutId) || null;
+  const cancelInfo = cancelEvent ? cancelSummary(props.state, cancelEvent) : null;
   return (
     <div className="card stack">
       <h2>Refund policy</h2>
@@ -1068,10 +1133,162 @@ function RefundDesk(props: {
           {event.cancelFeeBearer === "buyer" ? <p className="banner warn">Some states require a full refund when a show is cancelled. Check that rule before keeping the fee.</p> : null}
           <p className="muted">Card payouts stay held until {new Date(payoutHoldUntil(event)).toLocaleString()}, after the show or the refund deadline, whichever is later.</p>
           <p className="muted">{event.escrowClaimed ? "Escrow claimed by the artist." : "SOL face value stays in escrow until the refund deadline."}</p>
-          {props.onClaim ? <button className="btn" onClick={() => props.onClaim?.(event.id)}>Claim escrow after the deadline</button> : null}
-          {props.onCancel ? <button className="btn" onClick={() => props.onCancel?.(event.id)}>Cancel event and refund every ticket</button> : null}
+          {event.cancelPendingUntil ? <p className="banner warn">Cancel is waiting. Refunds go out at {new Date(event.cancelPendingUntil).toLocaleString()} unless you undo.</p> : null}
+          {props.onSweep ? <button className="btn" onClick={() => setPayoutId(event.id)}>Release payout</button> : null}
+          {props.onSweep ? <button className="btn" onClick={() => setCancelId(event.id)}>Cancel concert</button> : null}
         </div>
       ))}
+      {cancelEvent && cancelInfo ? (
+        <SweepConfirm
+          dire
+          title="Cancel this concert"
+          expectedName={cancelEvent.title}
+          countdownSec={10}
+          lines={[
+            "This cannot be undone once refunds go out.",
+            `${cancelInfo.ticketCount} tickets will be refunded across ${cancelInfo.seatCount} seats.`,
+            `${formatUsdFromLamports(cancelInfo.refundLamports)} and ${formatSol(cancelInfo.refundLamports)} will be returned.`,
+            cancelInfo.feeBearer === "artist"
+              ? `The artist pays the processing fees, about ${formatUsdFromLamports(cancelInfo.artistFeeLamports)}.`
+              : "The fans cover the processing fees.",
+            `All fans get a notice. This demo records ${cancelInfo.fanCount} notices and does not send email.`,
+            "After you confirm, refunds wait 15 minutes. Undo cancel stays available until then.",
+          ]}
+          confirmLabel="Start the cancel"
+          onCancel={() => setCancelId(null)}
+          onConfirm={(typed) => {
+            props.onSweep?.({
+              kind: "cancel",
+              actor: props.actor || "artist",
+              confirmName: typed,
+              eventId: cancelEvent.id,
+              summary: cancelInfo.text,
+            });
+            setCancelId(null);
+          }}
+        />
+      ) : null}
+      {payoutEvent ? (
+        <SweepConfirm
+          title="Release this payout"
+          expectedName={payoutEvent.title}
+          lines={[
+            `Card payouts stay held until ${new Date(payoutHoldUntil(payoutEvent)).toLocaleString()}.`,
+            "SOL face value stays in escrow until the refund deadline, then the split pays the artist, the venue, and the promoter.",
+            "You can undo during the short grace window.",
+          ]}
+          confirmLabel="Review payout"
+          onCancel={() => setPayoutId(null)}
+          onConfirm={(typed) => {
+            props.onSweep?.({
+              kind: "payout",
+              actor: props.actor || "artist",
+              confirmName: typed,
+              eventId: payoutEvent.id,
+              summary: `Release payout for ${payoutEvent.title}.`,
+            });
+            setPayoutId(null);
+          }}
+        />
+      ) : null}
+      {props.onUndo ? <PendingSweeps state={props.state} onUndo={props.onUndo} /> : null}
+      <AuditLog state={props.state} />
+    </div>
+  );
+}
+
+function PendingSweeps(props: { state: LedgerState; onUndo: (sweepId: string) => void }) {
+  const pending = props.state.pendingSweeps.filter((item) => item.status === "pending");
+  if (!pending.length) return null;
+  return (
+    <div className="card stack">
+      <h2>Grace window</h2>
+      {pending.map((item) => (
+        <div className="row" key={item.id}>
+          <span>{item.summary} Undo until {new Date(item.executeAt).toLocaleString()}.</span>
+          <button className="btn" onClick={() => props.onUndo(item.id)}>{item.kind === "cancel" ? "Undo cancel" : "Undo"}</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AuditLog(props: { state: LedgerState }) {
+  const rows = [...(props.state.audit || [])].slice(-8).reverse();
+  return (
+    <div className="card stack">
+      <h2>Audit log</h2>
+      {rows.length === 0 ? <p className="muted">No sweeping actions yet.</p> : rows.map((row) => (
+        <p key={row.id} className="muted">{new Date(row.at).toLocaleString()} · {row.action} · {row.status} · {row.summary}</p>
+      ))}
+    </div>
+  );
+}
+
+function DeskExtras(props: {
+  state: LedgerState;
+  onRules: (id: string, patch: Partial<EventRecord>) => void;
+  onSweep: (body: { kind: "cancel" | "payout" | "freeze"; actor: string; confirmName: string; eventId: string; summary: string }) => void;
+  actor: string;
+}) {
+  const [freezeId, setFreezeId] = useState<string | null>(null);
+  const freezeEvent = props.state.events.find((event) => event.id === freezeId) || null;
+  return (
+    <div className="card stack">
+      <h2>Mint cost, splits, and settlement</h2>
+      <p className="muted">Tickets are not minted at setup. A Bubblegum tree is estimated here, and each ticket is minted at purchase. The Pages demo records a dry-run leaf. No mainnet, no real funds.</p>
+      {props.state.events.map((event) => {
+        const seats = eventCapacity(props.state, event);
+        const cost = mintCostEstimate(seats);
+        const report = settlementReport(props.state, event.id);
+        return (
+          <div className="stack" key={event.id}>
+            <strong>{event.title}</strong>
+            <p className="muted" data-testid={`mint-cost-${event.id}`}>
+              {seats.toLocaleString()} seats. Tree depth {cost.tree.depth} holds {cost.tree.capacity.toLocaleString()} and costs {cost.treeRentSol} SOL rent.
+              Each ticket is {cost.createFeeSol} SOL Bubblegum create fee plus about {cost.networkFeeSol} SOL network fee.
+              A sellout would be about {cost.ifSoldOutSol.toFixed(4)} SOL, paid as tickets sell, not up front.
+            </p>
+            <label>Artist percent
+              <input type="number" value={Math.round((event.artistBps ?? 8000) / 100)} onChange={(e) => props.onRules(event.id, { artistBps: Number(e.target.value) * 100 })} />
+            </label>
+            <label>Venue percent
+              <input type="number" value={Math.round((event.venueBps ?? 1500) / 100)} onChange={(e) => props.onRules(event.id, { venueBps: Number(e.target.value) * 100 })} />
+            </label>
+            <label>Promoter percent
+              <input type="number" value={Math.round((event.promoterBps ?? 500) / 100)} onChange={(e) => props.onRules(event.id, { promoterBps: Number(e.target.value) * 100 })} />
+            </label>
+            <p data-testid={`settlement-${event.id}`}>
+              {report.splitError
+                ? report.splitError
+                : `Settlement: ${report.ticketsSold} live tickets. Artist ${formatUsdFromLamports(report.artistLamports)}, venue ${formatUsdFromLamports(report.venueLamports)}, promoter ${formatUsdFromLamports(report.promoterLamports)}. Refunded ${formatUsdFromLamports(report.refundedLamports)}. ${report.payoutReleased ? "Payout released." : "Payout still held."}`}
+            </p>
+            <button className="btn" onClick={() => setFreezeId(event.id)}>Freeze transfers</button>
+          </div>
+        );
+      })}
+      {freezeEvent ? (
+        <SweepConfirm
+          title="Freeze transfers"
+          expectedName={freezeEvent.title}
+          lines={[
+            `${freezeEvent.soldSeatIds.length} sold seats will stop moving.`,
+            "Fans can still show a ticket. You can undo during the short grace window.",
+          ]}
+          confirmLabel="Review freeze"
+          onCancel={() => setFreezeId(null)}
+          onConfirm={(typed) => {
+            props.onSweep({
+              kind: "freeze",
+              actor: props.actor,
+              confirmName: typed,
+              eventId: freezeEvent.id,
+              summary: `Freeze transfers for ${freezeEvent.title}. ${freezeEvent.soldSeatIds.length} sold seats.`,
+            });
+            setFreezeId(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

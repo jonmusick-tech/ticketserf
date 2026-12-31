@@ -126,6 +126,37 @@ input, select, textarea {
 }
 .seat.sold { opacity: 0.35; }
 .seat.picked { background: var(--ink); color: var(--paper); }
+.section-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 6px;
+}
+.section-tile {
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 8px;
+  padding: 8px 6px;
+  min-height: 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.75rem;
+}
+.sweep-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: #6e1212;
+  color: #fff8f4;
+  padding: 28px 18px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sweep-screen input { color: var(--ink); }
+.sweep-screen .btn { background: #fff8f4; }
 
 .ticket-art { width: 100%; border-radius: 12px; display: block; background: #f4efe4; }
 .qr {

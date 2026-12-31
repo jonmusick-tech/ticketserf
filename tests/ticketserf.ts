@@ -98,6 +98,8 @@ describe("ticketserf", () => {
         event,
         authority: provider.wallet.publicKey,
         payout: payout.publicKey,
+        venuePayout: payout.publicKey,
+        promoterPayout: payout.publicKey,
         escrow: escrowPda(),
         systemProgram: SystemProgram.programId,
       })
@@ -106,6 +108,9 @@ describe("ticketserf", () => {
     assert.equal(ev.name, "Night Windows");
     assert.equal(ev.feeBearer, 1);
     assert.equal(ev.cancelFeeBearer, 0);
+    assert.equal(ev.artistBps, 8000);
+    assert.equal(ev.venueBps, 1500);
+    assert.equal(ev.promoterBps, 500);
   });
 
   it("mints a seat for a paying fan", async () => {
@@ -563,7 +568,7 @@ describe("ticketserf", () => {
     await buySeat(buyerKp, 11, "BALC-A4", hash);
     await program.methods
       .setGateRules({
-        endsAt: new anchor.BN(Math.floor(Date.now() / 1000) - 5),
+        endsAt: new anchor.BN(Math.floor(Date.now() / 1000) - 180),
         graceSecs: new anchor.BN(0),
         doorLockSecs: new anchor.BN(0),
         reentryMode: 1,
@@ -602,6 +607,8 @@ describe("ticketserf", () => {
           event,
           authority: provider.wallet.publicKey,
           payout: payout.publicKey,
+          venuePayout: payout.publicKey,
+          promoterPayout: payout.publicKey,
           escrow: escrowPda(),
         })
         .rpc();
@@ -627,6 +634,8 @@ describe("ticketserf", () => {
         event,
         authority: provider.wallet.publicKey,
         payout: payout.publicKey,
+        venuePayout: payout.publicKey,
+        promoterPayout: payout.publicKey,
         escrow: escrowPda(),
       })
       .rpc();

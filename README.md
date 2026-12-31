@@ -23,14 +23,17 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Installable PWA. A loaded ticket can show its rotating code with no network. The gate can check that code against a cached ticket list and sync punches later. Buying still needs a connection.
 - Admission puts the ticket inside. Transfers stay locked while the holder is inside or out on a pass, and during the door window before the show.
 - Re-entry for the same wallet, with artist rules for off, unlimited, or a maximum number of returns.
-- Venue CSV seat import, gate-staff assignment, and entry counts.
+- Venue CSV seat import, gate-staff assignment, and entry counts. Big-venue demo maps are drawn by section, then zoomed to seats.
+- Sweeping desk actions ask for the event or venue name, show what will happen, and wait out a grace window. Cancelling a concert uses a red warning, a 10-second countdown, and a 15-minute undo.
+- Tickets are not minted at setup. The artist desk estimates Bubblegum tree rent and the per-ticket fee. See [docs/COSTS.md](docs/COSTS.md).
+- Checkout records a split among the artist, the venue, and the promoter. See [docs/SETTLEMENT.md](docs/SETTLEMENT.md).
 - Deterministic ticket art generated from event data.
 - Program tests for mint, resale cap, transfer, admission, re-entry, and wallet limits.
 - Browser tests for fan, artist, venue, gate, group checkout, friend claims, and an offline ticket.
 
 ## What is deliberately unfinished
 
-- Production minting should use compressed NFTs. This POC enforces the ticket in the Anchor program so local tests do not need a DAS indexer. See [docs/COSTS.md](docs/COSTS.md).
+- Tickets are recorded as compressed leaves at purchase. The Anchor account still enforces the seat and the punch, so local tests do not need a DAS indexer. See [docs/COSTS.md](docs/COSTS.md).
 - The drawing records entries. It does not yet publish a verifiable random award.
 - Squads multisig is the documented authority model. The demo signs with a local key.
 - Offline gates can conflict. See [docs/GATE.md](docs/GATE.md).
@@ -121,6 +124,7 @@ scripts/demo.sh      one-command local demo
 - [docs/GATE.md](docs/GATE.md)
 - [docs/CLAIMS.md](docs/CLAIMS.md)
 - [docs/REFUNDS.md](docs/REFUNDS.md)
+- [docs/SETTLEMENT.md](docs/SETTLEMENT.md)
 - [docs/ANTI_SCALPING.md](docs/ANTI_SCALPING.md)
 - [docs/COMPLAINTS.md](docs/COMPLAINTS.md) — public complaints and citations
 - [docs/LEGAL.md](docs/LEGAL.md) — not legal advice

@@ -73,6 +73,11 @@ pub mod ticketserf {
         let event = &mut ctx.accounts.event;
         event.authority = ctx.accounts.authority.key();
         event.payout = ctx.accounts.payout.key();
+        event.venue_payout = ctx.accounts.venue_payout.key();
+        event.promoter_payout = ctx.accounts.promoter_payout.key();
+        event.artist_bps = 8_000;
+        event.venue_bps = 1_500;
+        event.promoter_bps = 500;
         event.cosigner = args.cosigner;
         event.event_id = args.event_id;
         event.name = args.name;
@@ -147,6 +152,18 @@ pub mod ticketserf {
 
     pub fn unlock_transfers(ctx: Context<AuthEvent>) -> Result<()> {
         ctx.accounts.event.transfers_unlocked = true;
+        Ok(())
+    }
+
+    pub fn set_split(ctx: Context<AuthEvent>, artist_bps: u16, venue_bps: u16, promoter_bps: u16) -> Result<()> {
+        require!(
+            artist_bps as u32 + venue_bps as u32 + promoter_bps as u32 == 10_000,
+            TicketError::BadRule
+        );
+        let event = &mut ctx.accounts.event;
+        event.artist_bps = artist_bps;
+        event.venue_bps = venue_bps;
+        event.promoter_bps = promoter_bps;
         Ok(())
     }
 
@@ -488,8 +505,39 @@ pub mod ticketserf {
         let rent = Rent::get()?.minimum_balance(escrow_info.data_len());
         let available = escrow_info.lamports().saturating_sub(rent);
         if available > 0 {
+            let mut venue_share = available
+                .saturating_mul(event.venue_bps as u64)
+                / 10_000;
+            let mut promoter_share = available
+                .saturating_mul(event.promoter_bps as u64)
+                / 10_000;
+            let mut artist_share = available
+                .saturating_sub(venue_share)
+                .saturating_sub(promoter_share);
+            let payout_key = ctx.accounts.payout.key();
+            let venue_key = ctx.accounts.venue_payout.key();
+            let promoter_key = ctx.accounts.promoter_payout.key();
+            if venue_key == payout_key {
+                artist_share = artist_share.saturating_add(venue_share);
+                venue_share = 0;
+            }
+            if promoter_key == payout_key {
+                artist_share = artist_share.saturating_add(promoter_share);
+                promoter_share = 0;
+            } else if promoter_key == venue_key {
+                venue_share = venue_share.saturating_add(promoter_share);
+                promoter_share = 0;
+            }
             **escrow_info.try_borrow_mut_lamports()? -= available;
-            **ctx.accounts.payout.to_account_info().try_borrow_mut_lamports()? += available;
+            if artist_share > 0 {
+                **ctx.accounts.payout.to_account_info().try_borrow_mut_lamports()? += artist_share;
+            }
+            if venue_share > 0 {
+                **ctx.accounts.venue_payout.to_account_info().try_borrow_mut_lamports()? += venue_share;
+            }
+            if promoter_share > 0 {
+                **ctx.accounts.promoter_payout.to_account_info().try_borrow_mut_lamports()? += promoter_share;
+            }
         }
         event.escrow_claimed = true;
         Ok(())
@@ -775,6 +823,11 @@ pub struct Config {
 pub struct Event {
     pub authority: Pubkey,
     pub payout: Pubkey,
+    pub venue_payout: Pubkey,
+    pub promoter_payout: Pubkey,
+    pub artist_bps: u16,
+    pub venue_bps: u16,
+    pub promoter_bps: u16,
     pub cosigner: Pubkey,
     pub event_id: u64,
     #[max_len(48)]
@@ -903,6 +956,10 @@ pub struct CreateEvent<'info> {
     pub authority: Signer<'info>,
     /// CHECK: artist payout wallet.
     pub payout: UncheckedAccount<'info>,
+    /// CHECK: venue payout wallet.
+    pub venue_payout: UncheckedAccount<'info>,
+    /// CHECK: promoter payout wallet.
+    pub promoter_payout: UncheckedAccount<'info>,
     #[account(
         init,
         payer = authority,
@@ -1169,12 +1226,18 @@ pub struct ReturnTicket<'info> {
 
 #[derive(Accounts)]
 pub struct ClaimEscrow<'info> {
-    #[account(mut, has_one = authority, has_one = payout)]
+    #[account(mut, has_one = authority, has_one = payout, has_one = venue_payout, has_one = promoter_payout)]
     pub event: Account<'info, Event>,
     pub authority: Signer<'info>,
     /// CHECK: artist payout wallet named on the event.
     #[account(mut)]
     pub payout: UncheckedAccount<'info>,
+    /// CHECK: venue payout wallet named on the event.
+    #[account(mut)]
+    pub venue_payout: UncheckedAccount<'info>,
+    /// CHECK: promoter payout wallet named on the event.
+    #[account(mut)]
+    pub promoter_payout: UncheckedAccount<'info>,
     #[account(
         mut,
         seeds = [b"escrow", event.key().as_ref()],

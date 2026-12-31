@@ -1,6 +1,8 @@
-import type { ClaimRecord, EventRecord, GateLabel, LedgerState, RefundRecord, Seat, TicketRecord, WaitlistEntry } from "./types";
+import type { ClaimRecord, EventRecord, GateLabel, LedgerState, RefundRecord, Seat, TicketRecord, VenueMap, WaitlistEntry } from "./types";
 import { sha256Hex } from "./identity";
-import { formatUsdFromLamports } from "./seed";
+import { formatUsdFromLamports, seedState } from "./seed";
+import { capacityOf, findSeat } from "../../../shared/maps.mjs";
+import { splitFace } from "../../../shared/settlement.mjs";
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -41,10 +43,28 @@ export function hydrateLedger(state: LedgerState): LedgerState {
     event.feeBearer ??= "buyer";
     event.cancelFeeBearer ??= "artist";
     event.escrowClaimed ??= false;
+    event.artistBps ??= 8_000;
+    event.venueBps ??= 1_500;
+    event.promoterBps ??= 500;
+    event.venueFlatLamports ??= 0;
+    event.promoterFlatLamports ??= 0;
+    if (event.mapId) {
+      const venue = state.venues.find((item) => item.id === event.venueId);
+      if (venue?.sections?.length) event.seats = [];
+    }
+  }
+  const seeded = seedState();
+  for (const venue of seeded.venues) {
+    if (!state.venues.some((item) => item.id === venue.id)) state.venues.push(venue);
+  }
+  for (const event of seeded.events) {
+    if (event.mapId && !state.events.some((item) => item.id === event.id)) state.events.push(event);
   }
   state.claims ??= [];
   state.refunds ??= [];
   state.waitlist ??= [];
+  state.audit ??= [];
+  state.pendingSweeps ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
@@ -180,7 +200,7 @@ export function joinWaitlist(state: LedgerState, eventId: string, owner: string,
   hydrateLedger(state);
   const event = state.events.find((item) => item.id === eventId);
   if (!event) throw new Error("No such event.");
-  const open = event.seats.some((seat) => !event.soldSeatIds.includes(seat.id));
+  const open = eventCapacity(state, event) > event.soldSeatIds.length;
   if (open) throw new Error("Seats are still open. The waitlist is for a sold-out show.");
   const existing = state.waitlist.find((entry) => entry.eventId === eventId && entry.owner === owner && (entry.status === "waiting" || entry.status === "offered"));
   if (existing) return existing;
@@ -283,7 +303,7 @@ function released(event: EventRecord, now: number): boolean {
 
 export function transferBlock(event: EventRecord, ticket: TicketRecord, now = Date.now()): string | null {
   if (ticket.kind === "backstage") return "Backstage passes stay put.";
-  if (event.resaleMode === "locked") return "The artist locked transfers.";
+  if (event.transfersFrozen || event.resaleMode === "locked") return "The artist locked transfers.";
   if (ticket.status === "void") return "This ticket cannot move.";
   const free = released(event, now);
   if (!free) {
@@ -319,7 +339,7 @@ export async function buySeat(
   if (event.saleMode === "draw" && opts.payment !== "draw" && opts.payment !== "comp") {
     throw new Error("This one is a drawing. Enter the draw; do not race the page.");
   }
-  const seat = event.seats.find((s) => s.id === opts.seatId);
+  const seat = seatOnEvent(state, event, opts.seatId);
   if (!seat) throw new Error("That seat is not on the map.");
   if (event.soldSeatIds.includes(seat.id)) throw new Error("That seat is taken.");
   hydrateLedger(state);
@@ -354,6 +374,8 @@ export async function buySeat(
     enteredBy: null,
     reentryCount: 0,
     mintedAt: Date.now(),
+    compressedLeaf: state.tickets.filter((item) => item.eventId === event.id).length,
+    mintMode: "bubblegum-dry-run",
     payment: opts.payment,
     payer: opts.owner,
     payerEmail: opts.email,
@@ -373,8 +395,31 @@ export async function buySeat(
     amountLamports: event.facePriceLamports + event.protocolFeeLamports,
     method: opts.payment === "card" ? "card" : opts.payment === "sol" ? "sol" : "dry-run",
     at: Date.now(),
+    ...splitFields(event),
   });
   return state;
+}
+
+export function seatOnEvent(state: LedgerState, event: EventRecord, seatId: string): Seat | null {
+  const explicit = event.seats.find((seat) => seat.id === seatId);
+  if (explicit) return explicit;
+  const venue = state.venues.find((item) => item.id === event.venueId);
+  return venue ? findSeat(venue, seatId) : null;
+}
+
+export function eventCapacity(state: LedgerState, event: EventRecord): number {
+  if (event.seats.length) return event.seats.length;
+  const venue = state.venues.find((item) => item.id === event.venueId);
+  return venue ? capacityOf(venue) : 0;
+}
+
+function splitFields(event: EventRecord) {
+  const shares = splitFace(event.facePriceLamports, event);
+  return {
+    artistLamports: shares.artistShare,
+    venueLamports: shares.venueShare,
+    promoterLamports: shares.promoterShare,
+  };
 }
 
 export function transferTicket(state: LedgerState, ticketId: string, owner: string, newOwner: string, newLabel: string): LedgerState {
@@ -482,12 +527,13 @@ export function scanTicket(
   return { state, result: "admitted", reason: "Admitted. Welcome in.", label: "Inside" };
 }
 
-export function adjacentSuggestions(event: EventRecord, selectedIds: string[], limit: number): Seat[] {
-  if (selectedIds.length === 0 || selectedIds.length >= limit) return [];
-  const selected = event.seats.filter((seat) => selectedIds.includes(seat.id));
+export function adjacentSuggestions(event: EventRecord, selectedIds: string[], limit: number, seats: Seat[] = event.seats): Seat[] {
+  if (selectedIds.length === 0 || selectedIds.length >= limit || seats.length === 0) return [];
+  const selected = seats.filter((seat) => selectedIds.includes(seat.id));
   const anchor = selected[selected.length - 1];
+  if (!anchor) return [];
   const taken = new Set([...event.soldSeatIds, ...selectedIds]);
-  const neighbors = event.seats.filter((seat) => {
+  const neighbors = seats.filter((seat) => {
     if (taken.has(seat.id)) return false;
     if (seat.section !== anchor.section || seat.row !== anchor.row) return false;
     return Math.abs(Number(seat.number) - Number(anchor.number)) === 1;
@@ -515,7 +561,7 @@ export async function buySeats(
     (t) => t.eventId === event.id && t.owner === opts.owner && t.status !== "void" && (t.kind === "seat" || t.kind === "ga"),
   ).length;
   const counting = unique.filter((id) => {
-    const seat = event.seats.find((s) => s.id === id);
+    const seat = seatOnEvent(state, event, id);
     return seat && (seat.kind === "seat" || seat.kind === "ga");
   }).length;
   if (held + counting > event.maxPerWallet) {

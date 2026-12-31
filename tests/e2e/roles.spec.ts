@@ -53,7 +53,10 @@ test("venue desk can import a CSV seat map and assign gate staff", async ({ page
   await page.goto("/#/venue");
   await page.getByRole("button", { name: "Open venue desk" }).click();
   await page.getByRole("button", { name: "Import CSV" }).click();
-  await expect(page.getByText("Imported Room")).toBeVisible();
+  await page.getByLabel("Type the name to confirm").fill("Imported Room");
+  await page.getByRole("button", { name: "Review import" }).click();
+  await page.getByRole("button", { name: "Yes, do this" }).click();
+  await expect(page.getByRole("heading", { name: "Imported Room" })).toBeVisible();
   await page.getByRole("button", { name: "Add to door list" }).click();
   await expect(page.getByText("Harborlight Hall")).toBeVisible();
 });
@@ -477,4 +480,29 @@ test("gate rejects a stale or missing code and admits a live signed code", async
   await gate.getByRole("button", { name: "Check code" }).click();
   await expect(gate.getByRole("status").filter({ hasText: "Already inside" })).toBeVisible();
   await expect(gate.getByText("Ticket state:")).toContainText("Inside");
+});
+
+test("a big demo map opens by section and zooms to seats", async ({ page }) => {
+  await page.goto("/#/event/big-house-show");
+  await expect(page.getByText("demo layout inspired by, not an official seat chart")).toBeVisible();
+  await expect(page.getByTestId("section-map")).toBeVisible();
+  await expect(page.getByRole("button", { name: "L01-A-1", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: /Lower 01/ }).click();
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "L01-A-1", exact: true }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await expect(page.getByRole("button", { name: "L01-A-1", exact: true })).toBeDisabled();
+});
+
+test("artist desk shows mint cost, settlement, and a dire cancel warning", async ({ page }) => {
+  await page.goto("/#/artist");
+  await page.getByRole("button", { name: "Open artist desk" }).click();
+  await expect(page.getByTestId("mint-cost-lantern-harbor")).toContainText("SOL");
+  await expect(page.getByTestId("settlement-lantern-harbor")).toContainText("Settlement:");
+  await page.getByRole("button", { name: "Cancel concert" }).first().click();
+  await expect(page.getByText("This cannot be undone once refunds go out.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start the cancel" })).toBeDisabled();
+  await page.getByLabel("Type the name to confirm").fill("Lantern Hours — Night Windows");
+  await expect(page.getByText(/Wait \d+ seconds|The countdown starts/)).toBeVisible();
+  await page.getByRole("button", { name: "Go back" }).click();
 });

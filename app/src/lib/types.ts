@@ -17,12 +17,26 @@ export interface Seat {
   priceLamports: number;
 }
 
+export interface SeatSection {
+  id: string;
+  name: string;
+  tier: string;
+  rows: number;
+  seatsPerRow: number;
+  priceLamports: number;
+  kind: TicketKind;
+}
+
 export interface VenueMap {
   id: string;
   name: string;
   city: string;
   numbering: string;
   seats: Seat[];
+  sections?: SeatSection[];
+  capacity?: number;
+  inspiredBy?: string;
+  layoutNote?: string;
 }
 
 export interface EventRecord {
@@ -56,8 +70,17 @@ export interface EventRecord {
   feeBearer: "artist" | "buyer";
   cancelFeeBearer: "artist" | "buyer";
   escrowClaimed: boolean;
+  payoutReleased?: boolean;
+  cancelPendingUntil?: number;
+  transfersFrozen?: boolean;
   saleMode: SaleMode;
   cancelled: boolean;
+  mapId?: string;
+  artistBps?: number;
+  venueBps?: number;
+  promoterBps?: number;
+  venueFlatLamports?: number;
+  promoterFlatLamports?: number;
   seats: Seat[];
   soldSeatIds: string[];
   gateStaff: string[];
@@ -87,6 +110,8 @@ export interface TicketRecord {
   payerEmail: string;
   refundStatus: "none" | "paid" | "partial" | "closed";
   refundLamports: number;
+  compressedLeaf?: number;
+  mintMode?: "bubblegum-dry-run" | "bubblegum-devnet";
 }
 
 export interface SaleRecord {
@@ -97,6 +122,32 @@ export interface SaleRecord {
   amountLamports: number;
   method: "sol" | "card" | "dry-run" | "resale";
   at: number;
+  artistLamports?: number;
+  venueLamports?: number;
+  promoterLamports?: number;
+}
+
+export interface AuditEntry {
+  id: string;
+  at: number;
+  actor: string;
+  action: string;
+  eventId?: string;
+  venueId?: string;
+  summary: string;
+  status: "pending" | "done" | "undone";
+}
+
+export interface PendingSweep {
+  id: string;
+  kind: "cancel" | "import" | "delete-venue" | "payout" | "freeze";
+  eventId?: string;
+  venueId?: string;
+  executeAt: number;
+  summary: string;
+  actor: string;
+  payload?: VenueMap;
+  status: "pending" | "done" | "undone";
 }
 
 export interface PunchRecord {
@@ -156,6 +207,8 @@ export interface LedgerState {
   claims: ClaimRecord[];
   refunds: RefundRecord[];
   waitlist: WaitlistEntry[];
+  audit: AuditEntry[];
+  pendingSweeps: PendingSweep[];
   protocolFeeLamports: number;
 }
 

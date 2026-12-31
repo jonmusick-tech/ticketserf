@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
+import { bigVenues, capacityOf, findSeat } from "../../shared/maps.mjs";
+import { splitFace } from "../../shared/settlement.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
@@ -75,11 +77,16 @@ function seedState() {
       { id: "harborlight", name: "Harborlight Hall", city: "Port Meridian", numbering: "Section-RowSeat", seats: harbor },
       { id: "redcedar", name: "Redcedar Amphitheater", city: "Lowell Bend", numbering: "Lawn GA plus terrace", seats: lawn },
       { id: "foundry", name: "The Foundry Room", city: "East Quay", numbering: "General admission", seats: floor },
+      ...bigVenues(),
     ],
     events: [
       event("lantern-harbor", "lantern-hours", "The Lantern Hours", "harborlight", "Harborlight Hall", "Lantern Hours — Night Windows", hours(72), hours(70), 75_000_000, fee, 4, "face", 10000, 500, "open", harbor, "lantern-hours-night-windows", now),
       event("marisol-redcedar", "marisol-venn", "Marisol Venn", "redcedar", "Redcedar Amphitheater", "Marisol Venn — Low Light Tour", hours(120), hours(118), 35_000_000, fee, 2, "cap", 11000, 800, "draw", lawn, "marisol-venn-low-light", now),
       event("copper-foundry", "copper-kite", "Copper Kite", "foundry", "The Foundry Room", "Copper Kite — Small Room, Loud Night", hours(8), hours(7), 28_000_000, fee, 4, "locked", 10000, 0, "open", floor, "copper-kite-foundry", now),
+      event("big-house-show", "northline", "Northline Assembly", "big-house-demo", "Big House demo bowl", "Late Light at the Big House demo bowl", hours(200), hours(198), 45_000_000, fee, 4, "face", 10000, 0, "open", [], "big-house-demo", now),
+      event("meadow-show", "lantern-hours", "The Lantern Hours", "meadow-demo", "Meadow demo stadium", "Night Windows at the Meadow demo stadium", hours(240), hours(238), 55_000_000, fee, 4, "face", 10000, 0, "open", [], "meadow-demo", now),
+      event("wembley-show", "marisol-venn", "Marisol Venn", "wembley-demo", "Wembley-style demo stadium", "Low Light at the Wembley-style demo stadium", hours(280), hours(278), 60_000_000, fee, 4, "face", 10000, 0, "open", [], "wembley-demo", now),
+      event("garden-show", "copper-kite", "Copper Kite", "garden-demo", "Garden demo arena", "Small songs in the Garden demo arena", hours(160), hours(158), 70_000_000, fee, 4, "face", 10000, 0, "open", [], "garden-demo", now),
     ],
     tickets: [],
     sales: [],
@@ -87,6 +94,8 @@ function seedState() {
     claims: [],
     refunds: [],
     waitlist: [],
+    audit: [],
+    pendingSweeps: [],
   };
 }
 
@@ -144,10 +153,27 @@ function hydrate(state) {
     event.feeBearer ??= "buyer";
     event.cancelFeeBearer ??= "artist";
     event.escrowClaimed ??= false;
+    event.artistBps ??= 8000;
+    event.venueBps ??= 1500;
+    event.promoterBps ??= 500;
+    event.venueFlatLamports ??= 0;
+    event.promoterFlatLamports ??= 0;
+    if (!event.seats.length) event.mapId ??= event.venueId;
+  }
+  const seeded = seedState();
+  for (const venue of seeded.venues) {
+    if (!state.venues.some((item) => item.id === venue.id)) state.venues.push(venue);
+  }
+  for (const event of seeded.events) {
+    if (event.mapId || !event.seats.length) {
+      if (!state.events.some((item) => item.id === event.id)) state.events.push(event);
+    }
   }
   state.claims ??= [];
   state.refunds ??= [];
   state.waitlist ??= [];
+  state.audit ??= [];
+  state.pendingSweeps ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
@@ -264,6 +290,39 @@ async function stripeDestinationCharge(event, chargeLamports) {
   return { mode: "stripe-test", paymentIntent: intent.id, cents, holdUntil, connectedAccount: account };
 }
 
+async function stripeSplitTransfers(event, faceLamports) {
+  const shares = splitFace(faceLamports, event);
+  const venueAccount = process.env.STRIPE_VENUE_ACCOUNT || "";
+  const promoterAccount = process.env.STRIPE_PROMOTER_ACCOUNT || "";
+  const venueReady = venueAccount.startsWith("acct_");
+  const promoterReady = promoterAccount.startsWith("acct_");
+  if (stripeMode() !== "test" || !venueReady || !promoterReady) {
+    console.log(`[dry-run] connect split event=${event.id} artist=${shares.artistShare} venue=${shares.venueShare} promoter=${shares.promoterShare} venue_account=${venueReady ? venueAccount : "unset"} promoter_account=${promoterReady ? promoterAccount : "unset"}`);
+    return { mode: "dry-run", ...shares };
+  }
+  const venueCents = lamportsToCents(shares.venueShare);
+  const promoterCents = lamportsToCents(shares.promoterShare);
+  if (venueCents > 0) {
+    await stripeForm("transfers", {
+      amount: String(venueCents),
+      currency: "usd",
+      destination: venueAccount,
+      "metadata[event]": event.id,
+      "metadata[share]": "venue",
+    });
+  }
+  if (promoterCents > 0) {
+    await stripeForm("transfers", {
+      amount: String(promoterCents),
+      currency: "usd",
+      destination: promoterAccount,
+      "metadata[event]": event.id,
+      "metadata[share]": "promoter",
+    });
+  }
+  return { mode: "stripe-test", ...shares };
+}
+
 async function stripeRefund(ticket, amountLamports) {
   const card = ticket.payment === "card" || ticket.payment === "draw";
   if (!card || stripeMode() !== "test" || !ticket.stripePaymentIntent || !ticket.stripeAmountCents) {
@@ -339,7 +398,8 @@ function buyMany(state, body) {
   if (!event) throw new Error("No such event.");
   const held = state.tickets.filter((t) => t.eventId === event.id && t.owner === body.owner && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length;
   const counting = unique.filter((id) => {
-    const seat = event.seats.find((s) => s.id === id);
+    const venue = state.venues.find((item) => item.id === event.venueId);
+    const seat = event.seats.find((s) => s.id === id) || (venue ? findSeat(venue, id) : null);
     return seat && (seat.kind === "seat" || seat.kind === "ga");
   }).length;
   if (held + counting > event.maxPerWallet) throw new Error(`This wallet can hold ${event.maxPerWallet} seats for this show.`);
@@ -421,9 +481,89 @@ function loadLedger() {
   return hydrate(JSON.parse(fs.readFileSync(LEDGER_PATH, "utf8")));
 }
 
+function graceMs(kind) {
+  if (kind === "cancel") return Number(process.env.CANCEL_GRACE_MS ?? 15 * 60_000);
+  return Number(process.env.SWEEP_GRACE_MS ?? 60_000);
+}
+
+function logAudit(state, entry) {
+  state.audit ??= [];
+  state.audit.push({ id: uid("aud"), at: Date.now(), ...entry });
+}
+
+async function scheduleSweep(state, body) {
+  hydrate(state);
+  const event = body.eventId ? state.events.find((item) => item.id === body.eventId) : null;
+  const venue = body.venueId ? state.venues.find((item) => item.id === body.venueId) : null;
+  const expected = event?.title || body.payload?.name || venue?.name;
+  if (!expected || String(body.confirmName || "").trim() !== expected) throw new Error(`Type ${expected || "the name"} to confirm.`);
+  const pending = {
+    id: uid("swp"),
+    kind: body.kind,
+    eventId: body.eventId,
+    venueId: body.venueId,
+    executeAt: Date.now() + graceMs(body.kind),
+    summary: body.summary || body.kind,
+    actor: body.actor || "desk",
+    payload: body.payload,
+    status: "pending",
+  };
+  state.pendingSweeps.push(pending);
+  if (body.kind === "cancel" && event) {
+    if (event.escrowClaimed) throw new Error("The artist already claimed the escrow. A cancellation refund needs that vault.");
+    event.cancelPendingUntil = pending.executeAt;
+  }
+  logAudit(state, { actor: pending.actor, action: pending.kind, eventId: pending.eventId, venueId: pending.venueId, summary: pending.summary, status: "pending" });
+  if (pending.executeAt <= Date.now()) await executeSweep(state, pending);
+  return pending;
+}
+
+async function executeDueSweeps(state) {
+  for (const pending of state.pendingSweeps || []) {
+    if (pending.status === "pending" && pending.executeAt <= Date.now()) await executeSweep(state, pending);
+  }
+}
+
+async function executeSweep(state, pending) {
+  if (pending.kind === "cancel") {
+    const event = state.events.find((item) => item.id === pending.eventId);
+    if (!event) throw new Error("No such event.");
+    if (event.escrowClaimed) throw new Error("The artist already claimed the escrow. A cancellation refund needs that vault.");
+    event.cancelled = true;
+    event.cancelPendingUntil = undefined;
+    for (const ticket of state.tickets.filter((item) => item.eventId === event.id && item.status !== "void")) {
+      await returnTicket(state, ticket.id, ticket.owner);
+    }
+  } else if (pending.kind === "import" && pending.payload) {
+    state.venues = state.venues.filter((venue) => venue.id !== pending.payload.id).concat(pending.payload);
+  } else if (pending.kind === "delete-venue") {
+    const used = state.events.some((event) => event.venueId === pending.venueId && event.soldSeatIds.length > 0);
+    if (used) throw new Error("That room already has sold seats. The map stays.");
+    state.venues = state.venues.filter((venue) => venue.id !== pending.venueId);
+  } else if (pending.kind === "freeze") {
+    const event = state.events.find((item) => item.id === pending.eventId);
+    if (event) {
+      event.transfersFrozen = true;
+      event.resaleMode = "locked";
+    }
+  } else if (pending.kind === "payout") {
+    const event = state.events.find((item) => item.id === pending.eventId);
+    if (!event) throw new Error("No such event.");
+    if (Date.now() < Math.max(event.endsAt, event.partialRefundUntil)) throw new Error("Payouts stay held until after the show or the refund deadline.");
+    event.payoutReleased = true;
+    event.escrowClaimed = true;
+    const liveFace = state.tickets
+      .filter((ticket) => ticket.eventId === event.id && ticket.status !== "void")
+      .reduce((sum, ticket) => sum + ticket.facePaidLamports, 0);
+    await stripeSplitTransfers(event, liveFace);
+  }
+  pending.status = "done";
+  logAudit(state, { actor: pending.actor, action: pending.kind, eventId: pending.eventId, venueId: pending.venueId, summary: pending.summary, status: "done" });
+}
+
 function transferBlock(event, ticket, now = Date.now()) {
   if (ticket.kind === "backstage") return "Backstage passes stay put.";
-  if (event.resaleMode === "locked") return "The artist locked transfers.";
+  if (event.transfersFrozen || event.resaleMode === "locked") return "The artist locked transfers.";
   if (ticket.status === "void") return "This ticket cannot move.";
   const released = event.transfersUnlocked || now >= event.endsAt + event.graceMs;
   if (!released) {
@@ -522,7 +662,8 @@ function buySeat(state, body) {
   if (event.saleMode === "draw" && body.payment !== "draw" && body.payment !== "comp") {
     throw new Error("This one is a drawing. Enter the draw; do not race the page.");
   }
-  const seat = event.seats.find((s) => s.id === body.seatId);
+  const venue = state.venues.find((item) => item.id === event.venueId);
+  const seat = event.seats.find((s) => s.id === body.seatId) || (venue ? findSeat(venue, body.seatId) : null);
   if (!seat) throw new Error("That seat is not on the map.");
   if (event.soldSeatIds.includes(seat.id)) throw new Error("That seat is taken.");
   hydrate(state);
@@ -552,6 +693,8 @@ function buySeat(state, body) {
     enteredBy: null,
     reentryCount: 0,
     mintedAt: Date.now(),
+    compressedLeaf: state.tickets.filter((item) => item.eventId === event.id).length,
+    mintMode: "bubblegum-dry-run",
     payment: body.payment || "card",
     payer: body.owner,
     payerEmail: body.email || body.owner,
@@ -572,6 +715,9 @@ function buySeat(state, body) {
   if (method === "dry-run") {
     console.log(`[dry-run] card checkout for ${ticket.id} amount_lamports=${event.facePriceLamports + event.protocolFeeLamports}`);
   }
+  const shares = splitFace(event.facePriceLamports, event);
+  console.log(`[dry-run] bubblegum mint at purchase ticket=${ticket.id} leaf=${ticket.compressedLeaf} tree=unset`);
+  console.log(`[dry-run] split artist=${shares.artistShare} venue=${shares.venueShare} promoter=${shares.promoterShare}`);
   state.sales.push({
     id: uid("sale"),
     eventId: event.id,
@@ -579,6 +725,9 @@ function buySeat(state, body) {
     buyer: body.owner,
     amountLamports: event.facePriceLamports + event.protocolFeeLamports,
     method,
+    artistLamports: shares.artistShare,
+    venueLamports: shares.venueShare,
+    promoterLamports: shares.promoterShare,
     at: Date.now(),
   });
   return ticket;
@@ -594,6 +743,8 @@ const server = http.createServer(async (req, res) => {
     if (!rateLimit(ip)) return send(res, 429, { error: "Slow down. The serf has one pair of hands." });
 
     const url = new URL(req.url || "/", `http://${req.headers.host}`);
+    ledger = loadLedger();
+    await executeDueSweeps(ledger);
 
     if (req.method === "GET" && url.pathname === "/api/health") {
       const alive = await chainAlive();
@@ -609,8 +760,30 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/state") {
-      ledger = loadLedger();
+      saveLedger(ledger);
       return send(res, 200, ledger);
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sweeps/schedule") {
+      const body = await readBody(req);
+      const pending = await scheduleSweep(ledger, body);
+      saveLedger(ledger);
+      return send(res, 200, { pending, state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sweeps/undo") {
+      const body = await readBody(req);
+      const pending = (ledger.pendingSweeps || []).find((item) => item.id === body.sweepId);
+      if (!pending || pending.status !== "pending") throw new Error("There is nothing left to undo.");
+      if (Date.now() >= pending.executeAt) throw new Error("The grace window has closed.");
+      pending.status = "undone";
+      if (pending.kind === "cancel") {
+        const event = ledger.events.find((item) => item.id === pending.eventId);
+        if (event) event.cancelPendingUntil = undefined;
+      }
+      logAudit(ledger, { actor: body.actor || "desk", action: `undo-${pending.kind}`, eventId: pending.eventId, venueId: pending.venueId, summary: `Undid: ${pending.summary}`, status: "undone" });
+      saveLedger(ledger);
+      return send(res, 200, { state: ledger });
     }
 
     if (req.method === "POST" && url.pathname === "/api/reset") {
@@ -634,6 +807,10 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const tickets = buyMany(ledger, body);
+      const event = ledger.events.find((item) => item.id === body.eventId);
+      if (event) {
+        for (const ticket of tickets) await stripeSplitTransfers(event, ticket.facePaidLamports);
+      }
       saveLedger(ledger);
       return send(res, 200, { ticket: tickets[0], tickets, state: ledger });
     }
@@ -672,7 +849,9 @@ const server = http.createServer(async (req, res) => {
       hydrate(ledger);
       const event = ledger.events.find((item) => item.id === body.eventId);
       if (!event) throw new Error("No such event.");
-      const open = event.seats.some((seat) => !event.soldSeatIds.includes(seat.id));
+      const venue = ledger.venues.find((item) => item.id === event.venueId);
+      const capacity = event.seats.length || (venue ? capacityOf(venue) : 0);
+      const open = capacity > event.soldSeatIds.length;
       if (open) throw new Error("Seats are still open. The waitlist is for a sold-out show.");
       let entry = ledger.waitlist.find((item) => item.eventId === body.eventId && item.owner === body.owner && (item.status === "waiting" || item.status === "offered"));
       if (!entry) {
