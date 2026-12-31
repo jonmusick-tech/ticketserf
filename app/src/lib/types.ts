@@ -26,6 +26,18 @@ export interface PriceTier {
   sections: string[];
 }
 
+export type StageKind = "end" | "center" | "thrust";
+
+export interface StageShape {
+  kind: StageKind;
+  shape: "rect" | "circle" | "thrust";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  facing: number;
+}
+
 export interface SeatSection {
   id: string;
   name: string;
@@ -34,6 +46,12 @@ export interface SeatSection {
   seatsPerRow: number;
   priceLamports: number;
   kind: TicketKind;
+  ring?: string;
+  startAngle?: number;
+  endAngle?: number;
+  innerRadius?: number;
+  outerRadius?: number;
+  floorBox?: { x: number; y: number; width: number; height: number };
 }
 
 export interface VenueMap {
@@ -46,6 +64,11 @@ export interface VenueMap {
   capacity?: number;
   inspiredBy?: string;
   layoutNote?: string;
+  stage?: StageShape;
+  stageKind?: StageKind;
+  feetPerUnit?: number;
+  template?: boolean;
+  layoutVersion?: number;
 }
 
 export interface EventRecord {

@@ -165,7 +165,9 @@ function hydrate(state) {
   }
   const seeded = seedState();
   for (const venue of seeded.venues) {
-    if (!state.venues.some((item) => item.id === venue.id)) state.venues.push(venue);
+    const index = state.venues.findIndex((item) => item.id === venue.id);
+    if (index < 0) state.venues.push(venue);
+    else if (venue.layoutVersion && state.venues[index].layoutVersion !== venue.layoutVersion) state.venues[index] = venue;
   }
   for (const event of seeded.events) {
     if (event.mapId || !event.seats.length) {

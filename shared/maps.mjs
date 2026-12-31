@@ -1,6 +1,9 @@
 /** Demo seat maps. Capacities are approximate. These are not official seat charts. */
 
+import { attachDemoLayout, layoutDisclaimer } from "./venue-map.mjs";
+
 export const LAYOUT_NOTE = "demo layout inspired by, not an official seat chart";
+export { layoutDisclaimer };
 
 function rowLabel(index) {
   let n = index;
@@ -35,7 +38,7 @@ function bowl(prefix, count, rows, seatsPerRow, tier, priceLamports) {
 function venue(id, name, city, inspiredBy, numbering, sections, target) {
   const filled = fillTo(sections, target, sections[0].priceLamports);
   const capacity = filled.reduce((n, item) => n + item.rows * item.seatsPerRow, 0);
-  return {
+  return attachDemoLayout({
     id,
     name,
     city,
@@ -45,7 +48,7 @@ function venue(id, name, city, inspiredBy, numbering, sections, target) {
     capacity,
     sections: filled,
     seats: [],
-  };
+  }, "end");
 }
 
 export function bigVenues() {

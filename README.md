@@ -23,7 +23,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Installable PWA. A loaded ticket can show its rotating code with no network. The gate can check that code against a cached ticket list and sync punches later. Buying still needs a connection.
 - Admission puts the ticket inside. Transfers stay locked while the holder is inside or out on a pass, and during the door window before the show.
 - Re-entry for the same wallet, with artist rules for off, unlimited, or a maximum number of returns.
-- Venue CSV seat import, gate-staff assignment, and entry counts. Big-venue demo maps are drawn by section, then zoomed to seats.
+- Venue CSV seat import, a visual venue builder, gate-staff assignment, and entry counts. Each room opens as a map with the stage, floor, and bowl sections. Tap a section to see its seats.
 - The artist desk keeps several concerts. **+ Set up concert** picks a saved venue, a demo big-venue layout, or a new CSV or seat-map import, then date, time, price tiers, refund policy, and fee setting. **Duplicate concert** copies those settings to a new date or venue. The switcher shows draft, on sale, sold out, or canceled, and the sales count.
 - Sweeping desk actions ask for the event or venue name, show what will happen, and wait out a grace window. Cancelling a concert uses a red warning with the refund count, the dollars and SOL returned, the fees the artist pays, and that every fan gets emailed. The artist types the event name, waits 10 seconds, confirms again, and can undo for 15 minutes before refunds go out.
 - Tickets are not minted at setup. The artist desk estimates Bubblegum tree rent and the per-ticket fee. See [docs/COSTS.md](docs/COSTS.md).
@@ -77,7 +77,7 @@ Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit th
 3. Open **fan**. The ticket art is generated from the event. The gate code is a high-contrast QR and rotates about every 30 seconds. Turn the brightness up for the door camera. **Send to a friend** prints a claim link. The friend opens it, continues with the email it was sent to, and the ticket moves. Until then you can still show it or take the claim back.
 4. Open **gate**, clock in, and scan or paste the gate code. The first scan admits the fan and the ticket goes inside. The same code again is rejected while the ticket is inside. A pass-out scan lets the same wallet come back if the show allows re-entry.
 5. Open **artist** to switch concerts, set up or duplicate a show, set resale rules, door rules, issue a backstage pass, and read sales.
-6. Open **venue** to import a CSV seat map and see admissions.
+6. Open **venue** to build a map or import a CSV seat map, and to see admissions.
 7. Open **Marisol Venn** to enter the drawing instead of racing a buy button.
 8. Copper Kite is transfer-locked in the seed data. A transfer attempt should fail until the artist opens the window.
 

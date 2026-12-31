@@ -126,6 +126,23 @@ input, select, textarea {
 }
 .seat.sold { opacity: 0.35; }
 .seat.picked { background: var(--ink); color: var(--paper); }
+.venue-map, .seat-dots, .seat-canvas {
+  width: 100%;
+  max-width: 640px;
+  aspect-ratio: 1;
+  touch-action: none;
+  background: #f7f1e6;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.venue-map svg, svg.venue-map { width: 100%; height: 100%; display: block; }
+.seat-dot { fill: #fffaf2; stroke: #1c1915; stroke-width: 1.5; cursor: pointer; }
+.seat-dot.sold { fill: #cfc6b8; cursor: not-allowed; }
+.seat-dot.picked { fill: #1c1915; }
+.section-label { pointer-events: none; font-family: ui-sans-serif, system-ui, sans-serif; }
+.tier-legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 8px 0 0; list-style: none; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.85rem; }
+.tier-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 99px; margin-right: 6px; }
+
 .section-map {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));

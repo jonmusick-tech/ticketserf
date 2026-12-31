@@ -2,6 +2,21 @@ import { test, expect } from "@playwright/test";
 
 const API = process.env.E2E_API || "http://127.0.0.1:8787";
 
+async function revealSeat(page: import("@playwright/test").Page, name: string) {
+  const seat = page.getByRole("button", { name, exact: true });
+  if (!(await seat.count())) {
+    const section = name.split("-")[0];
+    await page.getByRole("button", { name: section, exact: true }).click();
+  }
+  await seat.waitFor();
+  return seat;
+}
+
+async function pickSeat(page: import("@playwright/test").Page, name: string) {
+  const seat = await revealSeat(page, name);
+  await seat.click();
+}
+
 test.beforeEach(async ({ request }) => {
   await request.post(`${API}/api/reset`);
 });
@@ -16,7 +31,7 @@ test("email sign-in buys a seat without a passkey authenticator", async ({ page 
   await page.getByRole("button", { name: "Continue with email" }).click();
   await expect(page.getByRole("button", { name: "Add a passkey" })).toBeVisible({ timeout: 2_000 });
   await expect(page.getByRole("button", { name: "Continue with email" })).toHaveCount(0);
-  await page.getByRole("button", { name: "ORCH-A3" }).click();
+  await pickSeat(page, "ORCH-A3");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "ORCH-A3" })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -31,7 +46,7 @@ test("fan can sign in, buy a seat, and see a rotating gate code", async ({ page 
   await expect(page.getByText("Serving fans, not fees").first()).toBeVisible();
   await page.getByRole("button", { name: "See seats" }).first().click();
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-A1" }).click();
+  await pickSeat(page, "ORCH-A1");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "ORCH-A1" })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -115,7 +130,7 @@ test("artist desk sets up, duplicates, and switches concerts", async ({ page, re
   const copy = page.getByTestId("concert-form");
   await copy.getByLabel("Concert title").fill("Northline Assembly — Tour Stop");
   await copy.getByLabel("Venue", { exact: true }).selectOption("meadow-demo");
-  await expect(copy.getByText("demo layout inspired by, not an official seat chart")).toBeVisible();
+  await expect(copy.getByText("Demo layout inspired by MetLife Stadium. About 82,500 seats. Not an official seat chart.")).toBeVisible();
   await copy.getByLabel("Concert date").fill("2027-06-12");
   await copy.getByLabel("Concert time").fill("19:30");
   await copy.getByRole("button", { name: "Save draft" }).click();
@@ -154,7 +169,7 @@ test("venue desk can import a CSV seat map and assign gate staff", async ({ page
 test("group checkout suggests a neighbor and buys two seats for one all-in total", async ({ page }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-A1" }).click();
+  await pickSeat(page, "ORCH-A1");
   await expect(page.getByRole("button", { name: "Add ORCH-A2" })).toBeVisible();
   await page.getByRole("button", { name: "Add ORCH-A2" }).click();
   await expect(page.getByTestId("checkout-total")).toContainText("2 seats");
@@ -169,8 +184,8 @@ test("group checkout suggests a neighbor and buys two seats for one all-in total
 test("a friend claim link moves the ticket and a take-back closes the link", async ({ page }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-B1", exact: true }).click();
-  await page.getByRole("button", { name: "ORCH-B2", exact: true }).click();
+  await pickSeat(page, "ORCH-B1");
+  await pickSeat(page, "ORCH-B2");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "ORCH-B1", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -239,7 +254,7 @@ test("a claim is blocked once the door window closes transfers", async ({ reques
 test("a loaded ticket still shows its gate code with the network disabled", async ({ page, context }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-A5" }).click();
+  await pickSeat(page, "ORCH-A5");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await page.getByRole("button", { name: "fan" }).click();
   await expect(page.getByAltText("Rotating gate code")).toBeVisible();
@@ -258,7 +273,7 @@ test("a loaded ticket still shows its gate code with the network disabled", asyn
 
   await page.goto("/#/event/lantern-harbor");
   await expect(page.getByText("Buying needs a connection")).toBeVisible();
-  await page.getByRole("button", { name: "ORCH-A6" }).click();
+  await pickSeat(page, "ORCH-A6");
   await expect(page.getByRole("button", { name: "Pay by card (test / dry-run)" })).toBeDisabled();
 
   await page.goto("/#/gate");
@@ -275,7 +290,7 @@ test("refund policy is shown before purchase and a return puts the seat back", a
   await page.goto("/#/event/lantern-harbor");
   await expect(page.getByTestId("refund-policy")).toContainText("Full refund until");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-A7", exact: true }).click();
+  await pickSeat(page, "ORCH-A7");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "ORCH-A7", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -286,14 +301,14 @@ test("refund policy is shown before purchase and a return puts the seat back", a
   await page.getByRole("button", { name: "Confirm return" }).click();
   await expect(page.getByText("refund paid")).toBeVisible();
   await page.goto("/#/event/lantern-harbor");
-  await expect(page.getByRole("button", { name: "ORCH-A7", exact: true })).toBeEnabled();
+  await expect(await revealSeat(page, "ORCH-A7")).toBeEnabled();
 });
 
 test("a group order can return one ticket and keep the other", async ({ page }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "BALC-A1", exact: true }).click();
-  await page.getByRole("button", { name: "BALC-A2", exact: true }).click();
+  await pickSeat(page, "BALC-A1");
+  await pickSeat(page, "BALC-A2");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "BALC-A1", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -306,7 +321,7 @@ test("a group order can return one ticket and keep the other", async ({ page }) 
 test("a claimed ticket returns only for the holder and refunds the original payer", async ({ page }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "BALC-A3", exact: true }).click();
+  await pickSeat(page, "BALC-A3");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "BALC-A3", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -324,7 +339,7 @@ test("a claimed ticket returns only for the holder and refunds the original paye
 test("returns stop after entry, and a cancelled show refunds the ticket", async ({ page, request }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "BALC-A4", exact: true }).click();
+  await pickSeat(page, "BALC-A4");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "BALC-A4", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
@@ -547,7 +562,7 @@ test("the desk can choose who covers the processing fee", async ({ request }) =>
 test("gate rejects a stale or missing code and admits a live signed code", async ({ page, context }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("button", { name: "ORCH-A2" }).click();
+  await pickSeat(page, "ORCH-A2");
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await page.getByRole("button", { name: "fan" }).click();
   await expect(page.getByAltText("Rotating gate code")).toBeVisible();
@@ -574,14 +589,44 @@ test("gate rejects a stale or missing code and admits a live signed code", async
 
 test("a big demo map opens by section and zooms to seats", async ({ page }) => {
   await page.goto("/#/event/big-house-show");
-  await expect(page.getByText("demo layout inspired by, not an official seat chart")).toBeVisible();
+  await expect(page.getByTestId("map-disclaimer")).toHaveText("Demo layout inspired by Michigan Stadium. About 107,601 seats. Not an official seat chart.");
   await expect(page.getByTestId("section-map")).toBeVisible();
+  await expect(page.getByLabel("Stage, end stage")).toBeVisible();
   await expect(page.getByRole("button", { name: "L01-A-1", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: /Lower 01/ }).click();
+  await page.getByRole("button", { name: "Lower 01" }).click();
   await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "L01-A-1", exact: true }).hover();
+  await expect(page.getByTestId("seat-view")).toContainText("from stage");
   await page.getByRole("button", { name: "L01-A-1", exact: true }).click();
   await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
   await expect(page.getByRole("button", { name: "L01-A-1", exact: true })).toBeDisabled();
+});
+
+test("garden map shows one disclaimer, curved seats, and best available", async ({ page }) => {
+  await page.goto("/#/event/garden-show");
+  await expect(page.getByTestId("map-disclaimer")).toHaveText("Demo layout inspired by Madison Square Garden. About 20,789 seats. Not an official seat chart.");
+  await expect(page.getByText("demo layout inspired by, not an official seat chart")).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "Best available near stage" }).click();
+  await expect(page.getByTestId("seat-view")).toContainText("from stage");
+  await expect(page.getByRole("button", { name: "Back to the map" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^FLR-/ }).first()).toBeVisible();
+  await expect(page.getByText("A", { exact: true }).first()).toBeVisible();
+});
+
+test("venue desk can build a reusable map and still import CSV", async ({ page }) => {
+  await page.goto("/#/venue");
+  await page.getByRole("button", { name: "Open venue desk" }).click();
+  await page.getByRole("button", { name: "Center, in the round" }).click();
+  await page.getByLabel("Builder venue name").fill("Round Room");
+  await page.getByRole("button", { name: "Add section from these rows" }).click();
+  await page.getByRole("button", { name: "Save venue template" }).click();
+  await expect(page.getByRole("heading", { name: "Round Room" })).toBeVisible();
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  await page.getByLabel("Type the name to confirm").fill("Imported Room");
+  await page.getByRole("button", { name: "Review import" }).click();
+  await page.getByRole("button", { name: "Yes, do this" }).click();
+  await expect(page.getByRole("heading", { name: "Imported Room" })).toBeVisible();
 });
 
 test("artist desk shows mint cost, settlement, and a dire cancel warning", async ({ page, request }) => {

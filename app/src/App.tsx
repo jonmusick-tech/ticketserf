@@ -11,6 +11,8 @@ import { capacityOf, findSeat, seatsInSection } from "../../shared/maps.mjs";
 import { faceForSeat } from "../../shared/concerts.mjs";
 import { ConcertSetup, ConcertSwitcher } from "./ConcertDesk";
 import { SeatMap } from "./SeatMap";
+import { VenueBuilder } from "./VenueBuilder";
+import { layoutDisclaimer } from "../../shared/venue-map.mjs";
 import { SweepConfirm } from "./SweepConfirm";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports } from "./lib/seed";
@@ -400,6 +402,12 @@ export default function App() {
           }}
           onUndo={async (sweepId) => {
             await mutate("/api/sweeps/undo", { sweepId, actor: session?.label || "venue" }, (s) => undoSweep(s, sweepId, session?.label || "venue"));
+          }}
+          onSaveVenue={async (venue) => {
+            await mutate("/api/venues", venue, (s) => {
+              s.venues = s.venues.filter((item) => item.id !== venue.id).concat(venue);
+              return s;
+            });
           }}
           onStaff={async (eventId, staff) => {
             await mutate("/api/gate/assign", { eventId, staff }, (s) => {
@@ -975,6 +983,7 @@ function VenuePage(props: {
   onUndo: (sweepId: string) => void;
   onStaff: (eventId: string, staff: string) => void;
   onRules: (id: string, patch: Partial<EventRecord>) => void;
+  onSaveVenue: (venue: VenueMap) => void;
 }) {
   const [csv, setCsv] = useState("section,row,number,kind\nORCH,C,1,seat\nORCH,C,2,seat\nLAWN,GA,1,ga");
   const [staff, setStaff] = useState("gate-demo");
@@ -1001,11 +1010,12 @@ function VenuePage(props: {
             <h3>{venue.name}</h3>
             <p className="muted">{venue.city} · {venue.numbering}</p>
             <p>{capacityOf(venue).toLocaleString()} seats</p>
-            {venue.layoutNote ? <p className="muted">{venue.layoutNote}. Inspired by {venue.inspiredBy}.</p> : null}
+            {venue.inspiredBy ? <p className="muted">{layoutDisclaimer(venue, capacityOf(venue))}</p> : null}
             {venue.id.startsWith("venue-") ? <button className="btn" onClick={() => setPendingDelete(venue)}>Delete this map</button> : null}
           </article>
         ))}
       </div>
+      <VenueBuilder onSave={props.onSaveVenue} />
       <div className="card stack">
         <h2>Import a seat map</h2>
         <p className="muted">CSV columns: section, row, number, kind. JSON with a seats array also works if you paste it and we are feeling brave. Today: CSV.</p>

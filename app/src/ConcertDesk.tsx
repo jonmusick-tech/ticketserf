@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { concertStatus, duplicateConcert, isBigVenue, parseVenueImport, salesCount, tiersFromVenue, buildConcert } from "../../shared/concerts.mjs";
+import { concertStatus, duplicateConcert, parseVenueImport, salesCount, tiersFromVenue, buildConcert } from "../../shared/concerts.mjs";
+import { capacityOf } from "../../shared/maps.mjs";
+import { layoutDisclaimer } from "../../shared/venue-map.mjs";
 import { formatSol, formatUsdFromLamports } from "./lib/seed";
 import type { EventRecord, LedgerState, PriceTier, VenueMap } from "./lib/types";
 
@@ -66,8 +68,8 @@ export function ConcertSetup(props: {
   onCreate: (event: EventRecord) => Promise<void> | void;
   onClose: () => void;
 }) {
-  const saved = props.state.venues.filter((venue) => !isBigVenue(venue));
-  const big = props.state.venues.filter((venue) => isBigVenue(venue));
+  const saved = props.state.venues.filter((venue) => !venue.id.endsWith("-demo"));
+  const big = props.state.venues.filter((venue) => venue.id.endsWith("-demo"));
   const initialVenue = props.source
     ? props.state.venues.find((venue) => venue.id === props.source?.venueId) || saved[0]
     : saved[0];
@@ -183,7 +185,7 @@ export function ConcertSetup(props: {
           <option value="new">Add new venue</option>
         </select>
       </label>
-      {venue?.layoutNote ? <p className="muted">{venue.layoutNote}. Inspired by {venue.inspiredBy}.</p> : null}
+      {venue?.inspiredBy ? <p className="muted">{layoutDisclaimer(venue, capacityOf(venue))}</p> : null}
       {adding ? (
         <div className="stack">
           <label>New venue name<input aria-label="New venue name" value={importName} onChange={(e) => setImportName(e.target.value)} /></label>
