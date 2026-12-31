@@ -1,0 +1,37 @@
+# Secrets and local keys — never commit
+.env
+.env.*
+!.env.example
+**/*-keypair.json
+**/id.json
+**/.keys/
+keys/
+*.pem
+*.key
+wallet.json
+**/wallets/
+
+# Solana / Anchor
+.anchor/
+target/
+test-ledger/
+.surfpool/
+**/*.so
+
+# Node
+node_modules/
+dist/
+app/dist/
+coverage/
+playwright-report/
+test-results/
+.vite/
+
+# Local demo state
+.data/
+server/.data/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
