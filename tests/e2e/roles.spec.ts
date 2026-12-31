@@ -494,15 +494,44 @@ test("a big demo map opens by section and zooms to seats", async ({ page }) => {
   await expect(page.getByRole("button", { name: "L01-A-1", exact: true })).toBeDisabled();
 });
 
-test("artist desk shows mint cost, settlement, and a dire cancel warning", async ({ page }) => {
+test("artist desk shows mint cost, settlement, and a dire cancel warning", async ({ page, request }) => {
+  const bought = await request.post(`${API}/api/buy`, {
+    data: {
+      eventId: "lantern-harbor",
+      seatId: "ORCH-A1",
+      owner: "cancel-fan",
+      ownerLabel: "cancel-fan",
+      email: "cancel-fan@example.test",
+      payment: "card",
+    },
+  });
+  expect(bought.ok()).toBeTruthy();
   await page.goto("/#/artist");
   await page.getByRole("button", { name: "Open artist desk" }).click();
   await expect(page.getByTestId("mint-cost-lantern-harbor")).toContainText("SOL");
   await expect(page.getByTestId("settlement-lantern-harbor")).toContainText("Settlement:");
   await page.getByRole("button", { name: "Cancel concert" }).first().click();
+  const warning = page.getByRole("dialog");
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveCSS("background-color", "rgb(110, 18, 18)");
   await expect(page.getByText("This cannot be undone once refunds go out.")).toBeVisible();
+  await expect(page.getByText("1 ticket will be refunded.")).toBeVisible();
+  await expect(page.getByText("$10.50 and 0.0750 SOL will be returned.")).toBeVisible();
+  await expect(page.getByText("The artist pays $0.60 in processing fees.")).toBeVisible();
+  await expect(page.getByText("All 1 fan gets emailed.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Start the cancel" })).toBeDisabled();
   await page.getByLabel("Type the name to confirm").fill("Lantern Hours — Night Windows");
-  await expect(page.getByText(/Wait \d+ seconds|The countdown starts/)).toBeVisible();
-  await page.getByRole("button", { name: "Go back" }).click();
+  await expect(page.getByRole("button", { name: "Start the cancel" })).toBeDisabled();
+  await expect(page.getByText("The wait is over.")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Start the cancel" }).click();
+  await page.getByRole("button", { name: "Yes, do this" }).click();
+  await expect(page.getByRole("button", { name: "Undo cancel" })).toBeVisible();
+  const waiting = await request.get(`${API}/api/state`);
+  const pending = (await waiting.json()).tickets.find((item: { seatId: string }) => item.seatId === "ORCH-A1");
+  expect(pending.status).not.toBe("void");
+  await page.getByRole("button", { name: "Undo cancel" }).click();
+  await expect(page.getByRole("button", { name: "Undo cancel" })).toHaveCount(0);
+  const restored = await request.get(`${API}/api/state`);
+  const ticket = (await restored.json()).tickets.find((item: { seatId: string }) => item.seatId === "ORCH-A1");
+  expect(ticket.status).toBe("active");
 });

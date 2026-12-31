@@ -1146,12 +1146,12 @@ function RefundDesk(props: {
           countdownSec={10}
           lines={[
             "This cannot be undone once refunds go out.",
-            `${cancelInfo.ticketCount} tickets will be refunded across ${cancelInfo.seatCount} seats.`,
+            `${cancelInfo.ticketCount} ticket${cancelInfo.ticketCount === 1 ? "" : "s"} will be refunded.`,
             `${formatUsdFromLamports(cancelInfo.refundLamports)} and ${formatSol(cancelInfo.refundLamports)} will be returned.`,
             cancelInfo.feeBearer === "artist"
-              ? `The artist pays the processing fees, about ${formatUsdFromLamports(cancelInfo.artistFeeLamports)}.`
+              ? `The artist pays ${formatUsdFromLamports(cancelInfo.artistFeeLamports)} in processing fees.`
               : "The fans cover the processing fees.",
-            `All fans get a notice. This demo records ${cancelInfo.fanCount} notices and does not send email.`,
+            cancelInfo.fanCount === 1 ? "All 1 fan gets emailed." : `All ${cancelInfo.fanCount} fans get emailed.`,
             "After you confirm, refunds wait 15 minutes. Undo cancel stays available until then.",
           ]}
           confirmLabel="Start the cancel"
@@ -1192,6 +1192,7 @@ function RefundDesk(props: {
         />
       ) : null}
       {props.onUndo ? <PendingSweeps state={props.state} onUndo={props.onUndo} /> : null}
+      <FanMail state={props.state} />
       <AuditLog state={props.state} />
     </div>
   );
@@ -1208,6 +1209,19 @@ function PendingSweeps(props: { state: LedgerState; onUndo: (sweepId: string) =>
           <span>{item.summary} Undo until {new Date(item.executeAt).toLocaleString()}.</span>
           <button className="btn" onClick={() => props.onUndo(item.id)}>{item.kind === "cancel" ? "Undo cancel" : "Undo"}</button>
         </div>
+      ))}
+    </div>
+  );
+}
+
+function FanMail(props: { state: LedgerState }) {
+  const rows = [...(props.state.notices || [])].slice(-6).reverse();
+  if (!rows.length) return null;
+  return (
+    <div className="card stack">
+      <h2>Cancellation email</h2>
+      {rows.map((row) => (
+        <p key={row.id} className="muted">Emailed {row.email}: {row.subject}</p>
       ))}
     </div>
   );

@@ -65,6 +65,7 @@ export function hydrateLedger(state: LedgerState): LedgerState {
   state.waitlist ??= [];
   state.audit ??= [];
   state.pendingSweeps ??= [];
+  state.notices ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;

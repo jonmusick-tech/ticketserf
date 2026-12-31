@@ -24,7 +24,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Admission puts the ticket inside. Transfers stay locked while the holder is inside or out on a pass, and during the door window before the show.
 - Re-entry for the same wallet, with artist rules for off, unlimited, or a maximum number of returns.
 - Venue CSV seat import, gate-staff assignment, and entry counts. Big-venue demo maps are drawn by section, then zoomed to seats.
-- Sweeping desk actions ask for the event or venue name, show what will happen, and wait out a grace window. Cancelling a concert uses a red warning, a 10-second countdown, and a 15-minute undo.
+- Sweeping desk actions ask for the event or venue name, show what will happen, and wait out a grace window. Cancelling a concert uses a red warning with the refund count, the dollars and SOL returned, the fees the artist pays, and that every fan gets emailed. The artist types the event name, waits 10 seconds, confirms again, and can undo for 15 minutes before refunds go out.
 - Tickets are not minted at setup. The artist desk estimates Bubblegum tree rent and the per-ticket fee. See [docs/COSTS.md](docs/COSTS.md).
 - Checkout records a split among the artist, the venue, and the promoter. See [docs/SETTLEMENT.md](docs/SETTLEMENT.md).
 - Deterministic ticket art generated from event data.

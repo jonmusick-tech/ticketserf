@@ -198,6 +198,14 @@ export interface WaitlistEntry {
   offerExpiresAt: number;
 }
 
+export interface FanNotice {
+  id: string;
+  eventId: string;
+  email: string;
+  subject: string;
+  at: number;
+}
+
 export interface LedgerState {
   events: EventRecord[];
   venues: VenueMap[];
@@ -209,6 +217,7 @@ export interface LedgerState {
   waitlist: WaitlistEntry[];
   audit: AuditEntry[];
   pendingSweeps: PendingSweep[];
+  notices: FanNotice[];
   protocolFeeLamports: number;
 }
 

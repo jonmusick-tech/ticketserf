@@ -205,6 +205,7 @@ export function seedState(): LedgerState {
     waitlist: [],
     audit: [],
     pendingSweeps: [],
+    notices: [],
     protocolFeeLamports: FEE,
   };
 }

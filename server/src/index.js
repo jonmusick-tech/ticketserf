@@ -96,6 +96,7 @@ function seedState() {
     waitlist: [],
     audit: [],
     pendingSweeps: [],
+    notices: [],
   };
 }
 
@@ -174,6 +175,7 @@ function hydrate(state) {
   state.waitlist ??= [];
   state.audit ??= [];
   state.pendingSweeps ??= [];
+  state.notices ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
@@ -529,10 +531,25 @@ async function executeSweep(state, pending) {
     const event = state.events.find((item) => item.id === pending.eventId);
     if (!event) throw new Error("No such event.");
     if (event.escrowClaimed) throw new Error("The artist already claimed the escrow. A cancellation refund needs that vault.");
+    const emails = new Set(
+      state.tickets
+        .filter((item) => item.eventId === event.id && item.status !== "void")
+        .map((item) => item.payerEmail || item.ownerLabel),
+    );
     event.cancelled = true;
     event.cancelPendingUntil = undefined;
     for (const ticket of state.tickets.filter((item) => item.eventId === event.id && item.status !== "void")) {
       await returnTicket(state, ticket.id, ticket.owner);
+    }
+    state.notices ??= [];
+    for (const email of emails) {
+      state.notices.push({
+        id: uid("mail"),
+        eventId: event.id,
+        email,
+        subject: `${event.title} was cancelled. Your refund is on the way.`,
+        at: Date.now(),
+      });
     }
   } else if (pending.kind === "import" && pending.payload) {
     state.venues = state.venues.filter((venue) => venue.id !== pending.payload.id).concat(pending.payload);

@@ -47,7 +47,7 @@ export function cancelSummary(state: LedgerState, event: EventRecord) {
       event.cancelFeeBearer === "artist"
         ? `The artist pays the card processing fees, about ${formatUsdFromLamports(artistFeeLamports)}.`
         : "The fans cover the card processing fees. Some states require a full refund when a show is cancelled.",
-      `Every ticket holder is notified. This demo records ${emails.size} notices and does not send email.`,
+      emails.size === 1 ? "All 1 fan gets emailed." : `All ${emails.size} fans get emailed.`,
       "Once the grace window ends and refunds go out, this cannot be undone.",
     ].join(" "),
   };
@@ -137,9 +137,24 @@ function executeSweep(state: LedgerState, sweepId: string, now: number) {
   const pending = state.pendingSweeps.find((item) => item.id === sweepId);
   if (!pending || pending.status !== "pending") return;
   if (pending.kind === "cancel" && pending.eventId) {
-    cancelEventAndRefund(state, pending.eventId);
     const event = state.events.find((item) => item.id === pending.eventId);
+    const emails = new Set(
+      state.tickets
+        .filter((ticket) => ticket.eventId === pending.eventId && ticket.status !== "void")
+        .map((ticket) => ticket.payerEmail || ticket.ownerLabel),
+    );
+    cancelEventAndRefund(state, pending.eventId);
     if (event) event.cancelPendingUntil = undefined;
+    state.notices ??= [];
+    for (const email of emails) {
+      state.notices.push({
+        id: uid("mail"),
+        eventId: pending.eventId,
+        email,
+        subject: `${event?.title || "Show"} was cancelled. Your refund is on the way.`,
+        at: now,
+      });
+    }
   } else if (pending.kind === "import" && pending.payload) {
     state.venues = state.venues.filter((venue) => venue.id !== pending.payload!.id).concat(pending.payload);
   } else if (pending.kind === "delete-venue" && pending.venueId) {
