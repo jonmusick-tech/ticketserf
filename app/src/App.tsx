@@ -655,7 +655,7 @@ function FanPage(props: {
                 refundNote={props.state.refunds.find((item) => item.ticketId === ticket.id)?.note || ""}
                 onReturn={() => props.onReturn(ticket.id)}
               />
-              <div className="card stack">
+              {ticket.status !== "void" ? <div className="card stack">
                 <h3>Send {ticket.seatLabel} to a friend</h3>
                 <p className="muted">Until they claim it, you still hold it. You can show it, send the link again, or take it back. A claim is a face-value transfer, not a resale.</p>
                 <label>Friend email
@@ -693,7 +693,7 @@ function FanPage(props: {
                   </label>
                 ) : null}
                 {pending ? <p className="muted">Waiting for {pending.friendEmail}. You can still show this ticket.</p> : null}
-              </div>
+              </div> : null}
             </div>
           );
         })}
@@ -704,15 +704,18 @@ function FanPage(props: {
           {ticket.seatLabel}: refund {ticket.refundStatus === "partial" ? "partial" : "paid"} · {formatUsdFromLamports(ticket.refundLamports)} back to the original payer.
         </p>
       ))}
-      {mine[0] && (
+      {mine.find((ticket) => ticket.status !== "void") && (
         <div className="card stack">
           <h3>Transfer or list the first ticket</h3>
           <label>Recipient wallet or label
             <input value={to} onChange={(e) => setTo(e.target.value)} />
           </label>
           <div className="row">
-            <button className="btn" onClick={() => props.onTransfer(mine[0].id, to)}>Transfer</button>
-            <button className="btn" onClick={() => props.onList(mine[0].id, mine[0].facePaidLamports)}>List at face</button>
+            <button className="btn" onClick={() => props.onTransfer(mine.find((ticket) => ticket.status !== "void")!.id, to)}>Transfer</button>
+            <button className="btn" onClick={() => {
+              const ticket = mine.find((item) => item.status !== "void")!;
+              props.onList(ticket.id, ticket.facePaidLamports);
+            }}>List at face</button>
           </div>
         </div>
       )}
