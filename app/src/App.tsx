@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ticketDataUri } from "./lib/art";
-import { fetchState, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
+import { DEMO_ONLY, fetchState, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
 import { buildGatePayload, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
 import { buySeat, listTicket, punchTicket, transferTicket } from "./lib/rules";
@@ -115,7 +115,7 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#/home" onClick={() => go("home")}>
-          <img src="./favicon.svg" alt="" />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />
           <div>
             <strong>TicketSerf</strong>
             <span>No fee lunch. We work here. We do not own the room.</span>
@@ -130,10 +130,11 @@ export default function App() {
         </nav>
       </header>
 
-      <div className="banner">
-        Cluster: {health?.cluster || "unknown"} · ledger: {health?.mode || "…"} · RPC: {health?.rpc || "n/a"} · Stripe: {health?.stripe || "dry-run"}
-        {health?.programId ? ` · program ${shortAddr(health.programId)}` : " · rehearsal ledger in this browser"}
-        . Devnet play money only. The door demo uses the shared ledger; program tests exercise the chain rules.
+      <div className="banner demo">
+        Demo, devnet/test only, no real money.
+        {DEMO_ONLY || health?.mode === "rehearsal"
+          ? " This page keeps a ledger in your browser. Card checkout is a dry-run. No server is required."
+          : ` Cluster: ${health?.cluster || "unknown"} · ledger: ${health?.mode || "…"} · RPC: ${health?.rpc || "n/a"} · Stripe: ${health?.stripe || "dry-run"}${health?.programId ? ` · program ${shortAddr(health.programId)}` : ""}.`}
       </div>
       {notice ? <div className="banner warn" role="alert">{notice}</div> : null}
 

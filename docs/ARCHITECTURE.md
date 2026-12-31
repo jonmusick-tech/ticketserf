@@ -13,7 +13,7 @@ TicketSerf is three pieces that can be run separately.
 - `#/venue` seat maps, staff, entry counts
 - `#/gate` scanner
 
-When the API is reachable, the site uses it. When it is not, the site falls back to a rehearsal ledger in the browser and says so.
+When the API is reachable, the site uses it. When it is not, the site falls back to a rehearsal ledger in the browser and says so. The GitHub Pages build sets `VITE_DEMO=1`, skips the API, uses Stripe dry-run, and shows the banner “Demo, devnet/test only, no real money.” Hash routes and a `/ticketserf/` base path keep that static host working on a phone.
 
 ## Server
 

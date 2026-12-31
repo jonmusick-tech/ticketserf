@@ -3,6 +3,9 @@ import { seedState } from "./seed";
 
 const LOCAL = "ticketserf.ledger.v1";
 
+/** GitHub Pages and other static hosts ship with the in-browser demo ledger. */
+export const DEMO_ONLY = import.meta.env.VITE_DEMO === "1";
+
 export interface ApiHealth {
   ok: boolean;
   mode: "chain" | "mirror" | "rehearsal";
@@ -10,6 +13,16 @@ export interface ApiHealth {
   cluster: string;
   programId: string | null;
   stripe: "test" | "dry-run";
+}
+
+export function demoHealth(): ApiHealth {
+  return {
+    ok: true,
+    mode: "rehearsal",
+    cluster: "browser",
+    programId: null,
+    stripe: "dry-run",
+  };
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -25,6 +38,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function probeHealth(): Promise<ApiHealth | null> {
+  if (DEMO_ONLY) return demoHealth();
   try {
     return await api<ApiHealth>("/api/health");
   } catch {
@@ -51,6 +65,9 @@ export function saveRehearsal(state: LedgerState) {
 }
 
 export async function fetchState(): Promise<{ state: LedgerState; health: ApiHealth | null }> {
+  if (DEMO_ONLY) {
+    return { state: loadRehearsal(), health: demoHealth() };
+  }
   const health = await probeHealth();
   if (health?.ok) {
     const state = await api<LedgerState>("/api/state");
@@ -58,17 +75,12 @@ export async function fetchState(): Promise<{ state: LedgerState; health: ApiHea
   }
   return {
     state: loadRehearsal(),
-    health: {
-      ok: true,
-      mode: "rehearsal",
-      cluster: "browser",
-      programId: null,
-      stripe: "dry-run",
-    },
+    health: demoHealth(),
   };
 }
 
 export async function postAction<T>(path: string, body: unknown, rehearsal: () => T): Promise<T> {
+  if (DEMO_ONLY) return rehearsal();
   const health = await probeHealth();
   if (health?.ok) return api<T>(path, { method: "POST", body: JSON.stringify(body) });
   return rehearsal();

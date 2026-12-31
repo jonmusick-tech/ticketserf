@@ -83,7 +83,17 @@ Program tests start a local validator. They do not talk to mainnet.
 
 The local build used for this proof of concept deployed program id `4j7E4o2CK3US3fp9xDhprusThaowipjWQEDX4a5yVVMJ` to a local validator. That id is the public key of a gitignored keypair. A fresh clone generates its own keypair and its own id unless the publisher deploys and records one.
 
-A public devnet deployment was not completed here: the devnet faucet rate-limited the build wallet. Fund a devnet wallet, deploy with `anchor program deploy --provider.cluster devnet`, and publish the resulting id. This proof of concept does not ship a mainnet deployment.
+A public devnet deployment was not completed here: the devnet faucet rate-limited the build wallet `HQoonBRdytBvKs5exVs5b6FPL7sEmjeiM4weuyBehYPC` (0 SOL). To fund and deploy later, without committing the keypair:
+
+```bash
+# Fund the gitignored wallet. The public faucet is https://faucet.solana.com
+# if `solana airdrop` is still rate-limited.
+solana airdrop 2 --url devnet --keypair .keys/devnet-wallet.json
+anchor build
+anchor deploy --provider.cluster devnet
+```
+
+Then record the program id in `Anchor.toml` and this README. This proof of concept does not ship a mainnet deployment.
 
 The browser walkthrough uses the demo ledger, which mirrors the program rules. `npm run test:program` is what exercises mint, transfer, punch, and double-use on chain.
 
@@ -108,7 +118,9 @@ scripts/demo.sh      one-command local demo
 
 ## Publish
 
-The front end is a static build in `app/dist` after `npm run build`. GitHub Pages can host that folder if the API URL is configured for the host that runs `server/`. The API, Stripe webhooks, and any mint authority stay off the static host.
+The public demo is the static front end on GitHub Pages: [https://jonmusick-tech.github.io/ticketserf/](https://jonmusick-tech.github.io/ticketserf/). That build uses `VITE_BASE=/ticketserf/` and `VITE_DEMO=1`, so the ledger stays in the browser, card checkout is a dry-run, and no server is required. The banner reads “Demo, devnet/test only, no real money.”
+
+A local `npm run build` still writes `app/dist`. The API, Stripe webhooks, and any mint authority stay off the static host.
 
 Before a public repository or a public demo:
 

@@ -28,7 +28,13 @@ button, input, select, textarea {
 button { cursor: pointer; }
 a { color: var(--oxblood); }
 
-.app-shell { max-width: 1120px; margin: 0 auto; padding: 20px 18px 80px; }
+.app-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 20px 18px calc(80px + env(safe-area-inset-bottom));
+  padding-left: max(18px, env(safe-area-inset-left));
+  padding-right: max(18px, env(safe-area-inset-right));
+}
 
 .topbar {
   display: flex;
@@ -49,7 +55,8 @@ a { color: var(--oxblood); }
   background: var(--card);
   color: var(--ink);
   border-radius: 999px;
-  padding: 8px 14px;
+  padding: 10px 14px;
+  min-height: 44px;
 }
 .nav button.active, .btn.primary {
   background: var(--ink);
@@ -72,6 +79,11 @@ a { color: var(--oxblood); }
   font-size: 0.92rem;
 }
 .banner.warn { background: #f3ddd4; }
+.banner.demo {
+  background: #f3ddd4;
+  border: 1px solid #e2b8aa;
+  font-weight: 600;
+}
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
 .card {
@@ -93,6 +105,8 @@ input, select, textarea {
   background: white;
   border-radius: 10px;
   padding: 10px 12px;
+  width: 100%;
+  font-size: 16px;
 }
 
 .seatmap {
@@ -105,6 +119,7 @@ input, select, textarea {
   background: white;
   border-radius: 8px;
   padding: 8px 4px;
+  min-height: 44px;
   font-family: ui-sans-serif, system-ui, sans-serif;
   font-size: 0.75rem;
 }
@@ -112,7 +127,7 @@ input, select, textarea {
 .seat.picked { background: var(--ink); color: var(--paper); }
 
 .ticket-art { width: 100%; border-radius: 12px; display: block; background: #f4efe4; }
-.qr { width: 220px; height: 220px; image-rendering: pixelated; }
+.qr { width: min(220px, 100%); height: auto; aspect-ratio: 1; image-rendering: pixelated; }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .stat { background: var(--paper-2); border-radius: 12px; padding: 12px; }
@@ -126,7 +141,14 @@ input, select, textarea {
 }
 
 @media (max-width: 720px) {
-  .topbar { flex-direction: column; align-items: flex-start; }
+  .app-shell { padding-top: 12px; }
+  .topbar { flex-direction: column; align-items: stretch; }
+  .nav { width: 100%; }
+  .nav button { flex: 1 1 calc(33% - 8px); }
   .stats { grid-template-columns: 1fr; }
-  .hero h1 { max-width: none; }
+  .hero { padding-top: 22px; }
+  .hero h1 { max-width: none; font-size: clamp(2rem, 12vw, 3rem); }
+  .row .btn { flex: 1 1 100%; }
+  .seatmap { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+  .card { padding: 14px; }
 }

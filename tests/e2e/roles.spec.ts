@@ -59,5 +59,5 @@ test("gate rejects a stale or missing code and admits a live signed code", async
 
   await gate.locator("textarea").fill(payload);
   await gate.getByRole("button", { name: "Check code" }).click();
-  await expect(gate.getByRole("status")).toContainText("Already punched");
+  await expect(gate.getByRole("status").filter({ hasText: "Already punched" })).toBeVisible();
 });
