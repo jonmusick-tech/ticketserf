@@ -60,9 +60,9 @@ The FTC's Rule on Unfair or Deceptive Fees, effective May 2025, requires live-ev
 
 **Complaint.** Consumer comments collected by Consumer Reports described confusion about what was bought and whether a ticket was legitimate, alongside fee complaints. [Consumer Reports, 2018](https://advocacy.consumerreports.org/wp-content/uploads/2018/12/Consumer-Reports-comment-on-Online-Ticketing-120518.pdf). Fans have separately reported slow refunds when shows were postponed rather than cancelled; those accounts are widespread in consumer press, and policies differ by event. New York law requires certain resale refunds when a show is cancelled. [N.Y. Arts & Cult. Aff. Law § 25.07](https://www.nysenate.gov/legislation/laws/ACA/25.07).
 
-**What TicketSerf does.** The program can mark an event cancelled. The holder can then void an unpunched ticket, and a SOL purchase can be refunded if the payout wallet signs. Card refunds belong to the Stripe test-mode payment, not to the chain.
+**What TicketSerf does.** Each event carries a refund policy: full, then partial, then none. SOL face value sits in escrow until the refund deadline. The current holder can return an unused ticket, and the refund goes to the original payer. A cancelled show refunds every remaining ticket. Card refunds use Stripe test mode when a PaymentIntent was stored, and a dry-run otherwise. See [docs/REFUNDS.md](REFUNDS.md).
 
-**What it does not do.** The demo does not automate a postponement policy, a partial refund, or a statutory deadline. An operator would have to write that policy and fund the payout wallet before promising a refund. An empty payout wallet cannot refund SOL.
+**What it does not do.** The demo does not automate a postponement policy or a statutory deadline. A real operator still has to publish the policy, fund the escrow by selling tickets, and follow the refund law that applies to that room.
 
 ## 8. Venue exclusivity and switching costs
 
@@ -82,5 +82,5 @@ The FTC's Rule on Unfair or Deceptive Fees, effective May 2025, requires live-ev
 | Onsale collapse | Partly: drawing mode; verifiable draw still unfinished |
 | Transfer lock-in | Partly: artist rules are explicit and enforced; locks remain possible |
 | Scalped resale | Partly: on-ledger caps; off-ledger deals are unsafe for the buyer |
-| Refunds | Partly: cancel and refund path; no full consumer-policy engine |
+| Refunds | Yes, for the demo policy: full, partial, waitlist, escrow, and cancellation |
 | Venue exclusivity | The code is portable; contracts may still forbid its use |

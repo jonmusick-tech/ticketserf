@@ -50,6 +50,11 @@ export interface EventRecord {
   reentryMax: number;
   reentryCutoff: number;
   transfersUnlocked: boolean;
+  fullRefundUntil: number;
+  partialRefundUntil: number;
+  partialRefundBps: number;
+  feeBearer: "artist" | "buyer";
+  escrowClaimed: boolean;
   saleMode: SaleMode;
   cancelled: boolean;
   seats: Seat[];
@@ -77,6 +82,10 @@ export interface TicketRecord {
   reentryCount: number;
   mintedAt: number;
   payment: "sol" | "card" | "comp" | "draw";
+  payer: string;
+  payerEmail: string;
+  refundStatus: "none" | "paid" | "partial" | "closed";
+  refundLamports: number;
 }
 
 export interface SaleRecord {
@@ -111,6 +120,32 @@ export interface ClaimRecord {
   claimedBy: string | null;
 }
 
+export interface RefundRecord {
+  id: string;
+  ticketId: string;
+  eventId: string;
+  holder: string;
+  payer: string;
+  payerEmail: string;
+  amountLamports: number;
+  bps: number;
+  method: TicketRecord["payment"];
+  status: "paid" | "failed";
+  note: string;
+  at: number;
+}
+
+export interface WaitlistEntry {
+  id: string;
+  eventId: string;
+  owner: string;
+  email: string;
+  joinedAt: number;
+  status: "waiting" | "offered" | "fulfilled" | "expired";
+  offeredSeatId: string | null;
+  offerExpiresAt: number;
+}
+
 export interface LedgerState {
   events: EventRecord[];
   venues: VenueMap[];
@@ -118,6 +153,8 @@ export interface LedgerState {
   sales: SaleRecord[];
   punches: PunchRecord[];
   claims: ClaimRecord[];
+  refunds: RefundRecord[];
+  waitlist: WaitlistEntry[];
   protocolFeeLamports: number;
 }
 

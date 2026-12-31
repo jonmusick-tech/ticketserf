@@ -1,4 +1,4 @@
-import type { ClaimRecord, EventRecord, GateLabel, LedgerState, Seat, TicketRecord } from "./types";
+import type { ClaimRecord, EventRecord, GateLabel, LedgerState, RefundRecord, Seat, TicketRecord, WaitlistEntry } from "./types";
 import { sha256Hex } from "./identity";
 
 function uid(prefix: string): string {
@@ -27,15 +27,193 @@ export function hydrateLedger(state: LedgerState): LedgerState {
     event.reentryMax ??= 1;
     event.reentryCutoff ??= 0;
     event.transfersUnlocked ??= false;
+    event.fullRefundUntil ??= event.startsAt - 2 * 24 * 3600_000;
+    event.partialRefundUntil ??= event.startsAt - 12 * 3600_000;
+    event.partialRefundBps ??= 5_000;
+    event.feeBearer ??= "artist";
+    event.escrowClaimed ??= false;
   }
   state.claims ??= [];
+  state.refunds ??= [];
+  state.waitlist ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
     if (ticket.enteredBy === undefined) {
       ticket.enteredBy = ticket.status === "in_venue" || ticket.status === "out_on_pass" ? ticket.owner : null;
     }
+    ticket.payer ??= ticket.owner;
+    ticket.payerEmail ??= ticket.ownerLabel;
+    ticket.refundStatus ??= "none";
+    ticket.refundLamports ??= 0;
   }
+  expireWaitlistOffers(state);
+  return state;
+}
+
+export interface RefundQuote {
+  eligible: boolean;
+  bps: number;
+  amountLamports: number;
+  reason: string;
+}
+
+export function refundPolicyText(event: EventRecord): string {
+  const full = new Date(event.fullRefundUntil).toLocaleString();
+  const partial = new Date(event.partialRefundUntil).toLocaleString();
+  const pct = Math.round(event.partialRefundBps / 100);
+  const fees = event.feeBearer === "buyer"
+    ? "The buyer absorbs card processing fees."
+    : "The artist absorbs card processing fees.";
+  return `Full refund until ${full}. ${pct}% back until ${partial}. After that, no refunds: resale or transfer instead. ${fees}`;
+}
+
+export function refundQuote(event: EventRecord, ticket: TicketRecord, now = Date.now()): RefundQuote {
+  if (ticket.status === "void" || ticket.refundStatus === "paid" || ticket.refundStatus === "partial") {
+    return { eligible: false, bps: 0, amountLamports: 0, reason: "This ticket was already returned." };
+  }
+  if (event.cancelled) {
+    return {
+      eligible: true,
+      bps: 10_000,
+      amountLamports: ticket.facePaidLamports + event.protocolFeeLamports,
+      reason: "The show was cancelled. Full refund.",
+    };
+  }
+  if (ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched") {
+    return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns stop once the ticket is inside or out on a pass." };
+  }
+  if (now >= event.endsAt) {
+    return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns close when the show ends." };
+  }
+  if (now <= event.fullRefundUntil) {
+    return {
+      eligible: true,
+      bps: 10_000,
+      amountLamports: ticket.facePaidLamports + event.protocolFeeLamports,
+      reason: "Full refund.",
+    };
+  }
+  if (now <= event.partialRefundUntil) {
+    const face = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10_000);
+    return {
+      eligible: true,
+      bps: event.partialRefundBps,
+      amountLamports: face,
+      reason: `Partial refund, ${Math.round(event.partialRefundBps / 100)}%.`,
+    };
+  }
+  return {
+    eligible: false,
+    bps: 0,
+    amountLamports: 0,
+    reason: "No refunds now. Resale or transfer instead, if the artist allows it.",
+  };
+}
+
+function expireWaitlistOffers(state: LedgerState, now = Date.now()) {
+  state.waitlist ??= [];
+  for (const entry of state.waitlist) {
+    if (entry.status === "offered" && entry.offerExpiresAt && entry.offerExpiresAt < now) {
+      entry.status = "expired";
+      const seatId = entry.offeredSeatId;
+      entry.offeredSeatId = null;
+      if (seatId) offerSeat(state, entry.eventId, seatId);
+    }
+  }
+}
+
+function offerSeat(state: LedgerState, eventId: string, seatId: string) {
+  const next = state.waitlist.find((entry) => entry.eventId === eventId && entry.status === "waiting");
+  if (!next) return;
+  next.status = "offered";
+  next.offeredSeatId = seatId;
+  next.offerExpiresAt = Date.now() + 15 * 60_000;
+}
+
+export function joinWaitlist(state: LedgerState, eventId: string, owner: string, email: string): WaitlistEntry {
+  hydrateLedger(state);
+  const event = state.events.find((item) => item.id === eventId);
+  if (!event) throw new Error("No such event.");
+  const open = event.seats.some((seat) => !event.soldSeatIds.includes(seat.id));
+  if (open) throw new Error("Seats are still open. The waitlist is for a sold-out show.");
+  const existing = state.waitlist.find((entry) => entry.eventId === eventId && entry.owner === owner && (entry.status === "waiting" || entry.status === "offered"));
+  if (existing) return existing;
+  const entry: WaitlistEntry = {
+    id: uid("wait"),
+    eventId,
+    owner,
+    email: email.trim().toLowerCase(),
+    joinedAt: Date.now(),
+    status: "waiting",
+    offeredSeatId: null,
+    offerExpiresAt: 0,
+  };
+  state.waitlist.push(entry);
+  return entry;
+}
+
+export function returnTicket(state: LedgerState, ticketId: string, holder: string): RefundRecord {
+  hydrateLedger(state);
+  const ticket = state.tickets.find((item) => item.id === ticketId);
+  if (!ticket) throw new Error("No such ticket.");
+  if (ticket.owner !== holder) throw new Error("Only the current holder can return this ticket.");
+  const event = state.events.find((item) => item.id === ticket.eventId)!;
+  const quote = refundQuote(event, ticket);
+  if (!quote.eligible) throw new Error(quote.reason);
+
+  ticket.status = "void";
+  ticket.listPriceLamports = 0;
+  ticket.refundStatus = quote.bps === 10_000 ? "paid" : "partial";
+  ticket.refundLamports = quote.amountLamports;
+  event.soldSeatIds = event.soldSeatIds.filter((id) => id !== ticket.seatId);
+  for (const claim of state.claims) {
+    if (claim.ticketId === ticket.id && claim.status === "pending") claim.status = "revoked";
+  }
+  if (!event.cancelled) offerSeat(state, event.id, ticket.seatId);
+
+  const feeNote = ticket.payment === "card" || ticket.payment === "draw"
+    ? event.feeBearer === "buyer"
+      ? "Card processing fees are absorbed by the buyer."
+      : "Card processing fees are absorbed by the artist."
+    : "SOL returns from the event escrow to the original payer.";
+  const record: RefundRecord = {
+    id: uid("rfnd"),
+    ticketId: ticket.id,
+    eventId: event.id,
+    holder,
+    payer: ticket.payer,
+    payerEmail: ticket.payerEmail,
+    amountLamports: quote.amountLamports,
+    bps: quote.bps,
+    method: ticket.payment,
+    status: "paid",
+    note: `Refund goes to the original payer, ${ticket.payerEmail || ticket.payer}. ${feeNote}`,
+    at: Date.now(),
+  };
+  state.refunds.push(record);
+  return record;
+}
+
+export function cancelEventAndRefund(state: LedgerState, eventId: string): LedgerState {
+  hydrateLedger(state);
+  const event = state.events.find((item) => item.id === eventId);
+  if (!event) throw new Error("No such event.");
+  if (event.escrowClaimed) throw new Error("The artist already claimed the escrow. A cancellation refund needs that vault.");
+  event.cancelled = true;
+  for (const ticket of state.tickets.filter((item) => item.eventId === eventId && item.status !== "void")) {
+    returnTicket(state, ticket.id, ticket.owner);
+  }
+  return state;
+}
+
+export function claimEscrow(state: LedgerState, eventId: string, now = Date.now()): LedgerState {
+  hydrateLedger(state);
+  const event = state.events.find((item) => item.id === eventId);
+  if (!event) throw new Error("No such event.");
+  if (event.cancelled) throw new Error("A cancelled show keeps the escrow for refunds.");
+  if (now <= event.partialRefundUntil) throw new Error("The escrow stays locked until the refund deadline.");
+  event.escrowClaimed = true;
   return state;
 }
 
@@ -89,6 +267,7 @@ export async function buySeat(
     payment: TicketRecord["payment"];
   },
 ): Promise<LedgerState> {
+  hydrateLedger(state);
   const event = state.events.find((e) => e.id === opts.eventId);
   if (!event) throw new Error("No such event.");
   if (event.cancelled) throw new Error("This event was cancelled.");
@@ -98,6 +277,9 @@ export async function buySeat(
   const seat = event.seats.find((s) => s.id === opts.seatId);
   if (!seat) throw new Error("That seat is not on the map.");
   if (event.soldSeatIds.includes(seat.id)) throw new Error("That seat is taken.");
+  hydrateLedger(state);
+  const offer = state.waitlist.find((entry) => entry.eventId === event.id && entry.status === "offered" && entry.offeredSeatId === seat.id);
+  if (offer && offer.owner !== opts.owner) throw new Error("That seat is held for the waitlist.");
 
   const identityHash = await sha256Hex(opts.email || opts.owner);
   const walletCount = state.tickets.filter(
@@ -128,7 +310,13 @@ export async function buySeat(
     reentryCount: 0,
     mintedAt: Date.now(),
     payment: opts.payment,
+    payer: opts.owner,
+    payerEmail: opts.email,
+    refundStatus: "none",
+    refundLamports: 0,
   };
+  const waiting = state.waitlist.find((entry) => entry.eventId === event.id && entry.owner === opts.owner && entry.status === "offered" && entry.offeredSeatId === seat.id);
+  if (waiting) waiting.status = "fulfilled";
 
   event.soldSeatIds.push(seat.id);
   state.tickets.push(ticket);

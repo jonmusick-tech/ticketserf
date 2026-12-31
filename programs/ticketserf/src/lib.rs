@@ -33,6 +33,11 @@ pub const REENTRY_OFF: u8 = 0;
 pub const REENTRY_UNLIMITED: u8 = 1;
 pub const REENTRY_CAPPED: u8 = 2;
 
+pub const FEE_ARTIST: u8 = 0;
+pub const FEE_BUYER: u8 = 1;
+pub const FULL_REFUND_LEAD_SECS: i64 = 2 * 24 * 60 * 60;
+pub const PARTIAL_REFUND_LEAD_SECS: i64 = 12 * 60 * 60;
+
 pub const DEFAULT_SHOW_SECS: i64 = 4 * 60 * 60;
 pub const DEFAULT_GRACE_SECS: i64 = 60 * 60;
 pub const DEFAULT_DOOR_LOCK_SECS: i64 = 30 * 60;
@@ -94,7 +99,31 @@ pub mod ticketserf {
         event.reentry_max = 0;
         event.reentry_cutoff = 0;
         event.transfers_unlocked = false;
+        event.full_refund_until = args.starts_at.saturating_sub(FULL_REFUND_LEAD_SECS);
+        event.partial_refund_until = args.starts_at.saturating_sub(PARTIAL_REFUND_LEAD_SECS);
+        event.partial_refund_bps = 5_000;
+        event.fee_bearer = FEE_ARTIST;
+        event.escrow_claimed = false;
         event.bump = ctx.bumps.event;
+
+        let escrow = &mut ctx.accounts.escrow;
+        escrow.event = event.key();
+        escrow.bump = ctx.bumps.escrow;
+        Ok(())
+    }
+
+    pub fn set_refund_policy(ctx: Context<AuthEvent>, args: SetRefundPolicyArgs) -> Result<()> {
+        require!(args.partial_refund_bps <= 10_000, TicketError::BadRule);
+        require!(args.fee_bearer <= FEE_BUYER, TicketError::BadRule);
+        require!(
+            args.partial_refund_until >= args.full_refund_until,
+            TicketError::BadWindow
+        );
+        let event = &mut ctx.accounts.event;
+        event.full_refund_until = args.full_refund_until;
+        event.partial_refund_until = args.partial_refund_until;
+        event.partial_refund_bps = args.partial_refund_bps;
+        event.fee_bearer = args.fee_bearer;
         Ok(())
     }
 
@@ -160,12 +189,17 @@ pub mod ticketserf {
         )
     }
 
-    /// Fan pays the posted all-in price in lamports. Face goes to the artist
-    /// payout wallet; the dust protocol fee goes to the treasury.
+    /// Fan pays the posted all-in price in lamports. Face sits in the event
+    /// escrow until the refund deadline; the dust protocol fee goes to the treasury.
     pub fn buy_with_sol(ctx: Context<BuyWithSol>, args: MintArgs) -> Result<()> {
         require!(
             ctx.accounts.event.sale_mode == SALE_OPEN,
             TicketError::DrawOnly
+        );
+        require_keys_eq!(
+            ctx.accounts.escrow.event,
+            ctx.accounts.event.key(),
+            TicketError::WrongEvent
         );
         let face = ctx.accounts.event.face_price_lamports;
         let fee = ctx.accounts.config.protocol_fee_lamports;
@@ -176,7 +210,7 @@ pub mod ticketserf {
                     ctx.accounts.system_program.key(),
                     Transfer {
                         from: ctx.accounts.buyer.to_account_info(),
-                        to: ctx.accounts.payout.to_account_info(),
+                        to: ctx.accounts.escrow.to_account_info(),
                     },
                 ),
                 face,
@@ -426,38 +460,102 @@ pub mod ticketserf {
         Ok(())
     }
 
-    /// Voids the ticket. Lamport refunds are paid by the payout wallet, which
-    /// must sign. Card refunds are a Stripe concern, not this instruction.
-    pub fn refund_ticket(ctx: Context<RefundTicket>) -> Result<()> {
+    /// Current holder returns the ticket. SOL face value, or the policy share,
+    /// leaves the escrow for the original payer. Card refunds stay off chain.
+    pub fn return_ticket(mut ctx: Context<ReturnTicket>) -> Result<()> {
+        settle_return(&mut ctx, false)
+    }
+
+    /// Cancelled-show refund. Same escrow path, and the policy window does not apply.
+    pub fn refund_ticket(mut ctx: Context<ReturnTicket>) -> Result<()> {
         require!(ctx.accounts.event.cancelled, TicketError::EventNotCancelled);
-        let ticket = &mut ctx.accounts.ticket;
-        require!(ticket.status != STATUS_VOID, TicketError::AlreadyRefunded);
-        require!(
-            ticket.status != STATUS_PUNCHED
-                && ticket.status != STATUS_IN_VENUE
-                && ticket.status != STATUS_OUT_ON_PASS,
-            TicketError::AlreadyPunched
-        );
-        require_keys_eq!(ticket.owner, ctx.accounts.owner.key(), TicketError::Unauthorized);
+        settle_return(&mut ctx, true)
+    }
 
-        let refund = ticket.face_paid_lamports;
-        if refund > 0 {
-            transfer(
-                CpiContext::new(
-                    ctx.accounts.system_program.key(),
-                    Transfer {
-                        from: ctx.accounts.payout.to_account_info(),
-                        to: ctx.accounts.owner.to_account_info(),
-                    },
-                ),
-                refund,
-            )?;
+    /// After the refund deadline, the artist may take what the escrow still holds.
+    pub fn claim_escrow(ctx: Context<ClaimEscrow>) -> Result<()> {
+        let event = &mut ctx.accounts.event;
+        require!(!event.cancelled, TicketError::EventCancelled);
+        require!(!event.escrow_claimed, TicketError::EscrowClaimed);
+        let now = Clock::get()?.unix_timestamp;
+        require!(now > event.partial_refund_until, TicketError::RefundStillOpen);
+        require_keys_eq!(ctx.accounts.escrow.event, event.key(), TicketError::WrongEvent);
+
+        let escrow_info = ctx.accounts.escrow.to_account_info();
+        let rent = Rent::get()?.minimum_balance(escrow_info.data_len());
+        let available = escrow_info.lamports().saturating_sub(rent);
+        if available > 0 {
+            **escrow_info.try_borrow_mut_lamports()? -= available;
+            **ctx.accounts.payout.to_account_info().try_borrow_mut_lamports()? += available;
         }
-
-        ticket.status = STATUS_VOID;
-        ticket.list_price_lamports = 0;
+        event.escrow_claimed = true;
         Ok(())
     }
+}
+
+fn refund_lamports(event: &Event, ticket: &Ticket, now: i64, cancelled_path: bool) -> Result<u64> {
+    if event.cancelled || cancelled_path {
+        return Ok(ticket.face_paid_lamports);
+    }
+    require!(now < event.ends_at, TicketError::EventOver);
+    if now <= event.full_refund_until {
+        return Ok(ticket.face_paid_lamports);
+    }
+    if now <= event.partial_refund_until {
+        return Ok(ticket
+            .face_paid_lamports
+            .checked_mul(event.partial_refund_bps as u64)
+            .ok_or(TicketError::MathOverflow)?
+            / 10_000);
+    }
+    err!(TicketError::RefundClosed)
+}
+
+fn settle_return(ctx: &mut Context<ReturnTicket>, cancelled_path: bool) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let event = &ctx.accounts.event;
+    let ticket = &ctx.accounts.ticket;
+    require_keys_eq!(ticket.owner, ctx.accounts.holder.key(), TicketError::Unauthorized);
+    require_keys_eq!(ticket.payer, ctx.accounts.payer.key(), TicketError::WrongPayer);
+    require_keys_eq!(ctx.accounts.escrow.event, event.key(), TicketError::WrongEvent);
+    require!(ticket.status != STATUS_VOID, TicketError::AlreadyRefunded);
+    let cancelled = event.cancelled || cancelled_path;
+    if !cancelled {
+        require!(
+            ticket.status != STATUS_IN_VENUE && ticket.status != STATUS_OUT_ON_PASS && ticket.status != STATUS_PUNCHED,
+            TicketError::InsideVenue
+        );
+        require!(
+            ticket.status == STATUS_ACTIVE || ticket.status == STATUS_LISTED,
+            TicketError::TicketNotTransferable
+        );
+    }
+
+    let refund = refund_lamports(event, ticket, now, cancelled_path)?;
+    if ticket.paid_with_sol && refund > 0 {
+        let escrow_info = ctx.accounts.escrow.to_account_info();
+        let rent = Rent::get()?.minimum_balance(escrow_info.data_len());
+        require!(
+            escrow_info.lamports().saturating_sub(rent) >= refund,
+            TicketError::EscrowUnderfunded
+        );
+        **escrow_info.try_borrow_mut_lamports()? -= refund;
+        **ctx.accounts.payer.to_account_info().try_borrow_mut_lamports()? += refund;
+    }
+
+    let event = &mut ctx.accounts.event;
+    if ticket.kind == KIND_SEAT || ticket.kind == KIND_GA {
+        event.seats_sold = event.seats_sold.saturating_sub(1);
+    }
+    let wallet = &mut ctx.accounts.wallet_tally;
+    if wallet.count > 0 {
+        wallet.count -= 1;
+    }
+    let identity = &mut ctx.accounts.identity_tally;
+    if identity.count > 0 {
+        identity.count -= 1;
+    }
+    Ok(())
 }
 
 fn event_over(event: &Event, now: i64) -> bool {
@@ -594,6 +692,8 @@ fn mint_inner(
     ticket.punch_gate = Pubkey::default();
     ticket.entered_by = Pubkey::default();
     ticket.reentry_count = 0;
+    ticket.payer = buyer;
+    ticket.paid_with_sol = buyer_paid;
     ticket.bump = ticket_bump;
     Ok(())
 }
@@ -638,6 +738,14 @@ pub struct SetRulesArgs {
     pub transfer_closes_at: i64,
     pub max_per_wallet: u8,
     pub max_per_identity: u8,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone)]
+pub struct SetRefundPolicyArgs {
+    pub full_refund_until: i64,
+    pub partial_refund_until: i64,
+    pub partial_refund_bps: u16,
+    pub fee_bearer: u8,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -692,6 +800,11 @@ pub struct Event {
     pub reentry_max: u8,
     pub reentry_cutoff: i64,
     pub transfers_unlocked: bool,
+    pub full_refund_until: i64,
+    pub partial_refund_until: i64,
+    pub partial_refund_bps: u16,
+    pub fee_bearer: u8,
+    pub escrow_claimed: bool,
     pub bump: u8,
 }
 
@@ -712,6 +825,15 @@ pub struct Ticket {
     pub punch_gate: Pubkey,
     pub entered_by: Pubkey,
     pub reentry_count: u8,
+    pub payer: Pubkey,
+    pub paid_with_sol: bool,
+    pub bump: u8,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct Escrow {
+    pub event: Pubkey,
     pub bump: u8,
 }
 
@@ -776,6 +898,14 @@ pub struct CreateEvent<'info> {
     pub authority: Signer<'info>,
     /// CHECK: artist payout wallet.
     pub payout: UncheckedAccount<'info>,
+    #[account(
+        init,
+        payer = authority,
+        space = 8 + Escrow::INIT_SPACE,
+        seeds = [b"escrow", event.key().as_ref()],
+        bump
+    )]
+    pub escrow: Account<'info, Escrow>,
     pub system_program: Program<'info, System>,
 }
 
@@ -850,9 +980,12 @@ pub struct BuyWithSol<'info> {
     pub event: Account<'info, Event>,
     #[account(mut)]
     pub buyer: Signer<'info>,
-    /// CHECK: must match event.payout.
-    #[account(mut, address = event.payout)]
-    pub payout: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [b"escrow", event.key().as_ref()],
+        bump = escrow.bump
+    )]
+    pub escrow: Account<'info, Escrow>,
     /// CHECK: must match config.treasury.
     #[account(mut, address = config.treasury)]
     pub treasury: UncheckedAccount<'info>,
@@ -996,16 +1129,53 @@ pub struct Punch<'info> {
 }
 
 #[derive(Accounts)]
-pub struct RefundTicket<'info> {
+pub struct ReturnTicket<'info> {
+    #[account(mut)]
     pub event: Account<'info, Event>,
-    #[account(mut, has_one = event)]
+    #[account(mut, has_one = event, close = holder)]
     pub ticket: Account<'info, Ticket>,
     #[account(mut)]
-    pub owner: Signer<'info>,
-    /// Payout wallet signs the lamport refund.
-    #[account(mut, address = event.payout)]
-    pub payout: Signer<'info>,
+    pub holder: Signer<'info>,
+    /// CHECK: original payer receives a SOL refund.
+    #[account(mut)]
+    pub payer: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [b"escrow", event.key().as_ref()],
+        bump = escrow.bump
+    )]
+    pub escrow: Account<'info, Escrow>,
+    #[account(
+        init_if_needed,
+        payer = holder,
+        space = 8 + Tally::INIT_SPACE,
+        seeds = [b"wallet", event.key().as_ref(), holder.key().as_ref()],
+        bump
+    )]
+    pub wallet_tally: Account<'info, Tally>,
+    #[account(
+        mut,
+        seeds = [b"identity", event.key().as_ref(), ticket.identity_hash.as_ref()],
+        bump = identity_tally.bump
+    )]
+    pub identity_tally: Account<'info, Tally>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimEscrow<'info> {
+    #[account(mut, has_one = authority, has_one = payout)]
+    pub event: Account<'info, Event>,
+    pub authority: Signer<'info>,
+    /// CHECK: artist payout wallet named on the event.
+    #[account(mut)]
+    pub payout: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [b"escrow", event.key().as_ref()],
+        bump = escrow.bump
+    )]
+    pub escrow: Account<'info, Escrow>,
 }
 
 #[error_code]
@@ -1082,6 +1252,18 @@ pub enum TicketError {
     AlreadyRefunded,
     #[msg("The payout wallet cannot cover the refund.")]
     PayoutUnderfunded,
+    #[msg("The escrow cannot cover the refund.")]
+    EscrowUnderfunded,
+    #[msg("The refund window for this show has closed.")]
+    RefundClosed,
+    #[msg("Returns close when the show ends.")]
+    EventOver,
+    #[msg("The escrow is still open for refunds.")]
+    RefundStillOpen,
+    #[msg("The artist already claimed the escrow.")]
+    EscrowClaimed,
+    #[msg("The refund goes back to the original payer.")]
+    WrongPayer,
     #[msg("The numbers overflowed. Even serfs have limits.")]
     MathOverflow,
 }

@@ -9,7 +9,7 @@ fi
 
 # Fresh mirror ledger for the walkthrough.
 rm -rf .data
-node server/src/index.js >/tmp/ticketserf-e2e-server.log 2>&1 &
+RATE_LIMIT=2000 node server/src/index.js >/tmp/ticketserf-e2e-server.log 2>&1 &
 SERVER_PID=$!
 npm run dev -w app >/tmp/ticketserf-e2e-app.log 2>&1 &
 APP_PID=$!

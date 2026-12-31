@@ -178,6 +178,223 @@ test("a loaded ticket still shows its gate code with the network disabled", asyn
   await context.setOffline(false);
 });
 
+test("refund policy is shown before purchase and a return puts the seat back", async ({ page }) => {
+  await page.goto("/#/event/lantern-harbor");
+  await expect(page.getByTestId("refund-policy")).toContainText("Full refund until");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "ORCH-A7", exact: true }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await expect(page.getByRole("button", { name: "ORCH-A7", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "fan" }).click();
+  await expect(page.getByText("Full refund until").first()).toBeVisible();
+  await page.getByRole("button", { name: "Return ticket" }).click();
+  await expect(page.getByText("refund paid")).toBeVisible();
+  await page.goto("/#/event/lantern-harbor");
+  await expect(page.getByRole("button", { name: "ORCH-A7", exact: true })).toBeEnabled();
+});
+
+test("a group order can return one ticket and keep the other", async ({ page }) => {
+  await page.goto("/#/event/lantern-harbor");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "BALC-A1", exact: true }).click();
+  await page.getByRole("button", { name: "BALC-A2", exact: true }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await expect(page.getByRole("button", { name: "BALC-A1", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "fan" }).click();
+  await page.getByRole("button", { name: "Return ticket" }).first().click();
+  await expect(page.getByText("BALC-A2", { exact: true })).toBeVisible();
+  await expect(page.getByText("refund paid")).toBeVisible();
+});
+
+test("a claimed ticket returns only for the holder and refunds the original payer", async ({ page }) => {
+  await page.goto("/#/event/lantern-harbor");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "BALC-A3", exact: true }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await expect(page.getByRole("button", { name: "BALC-A3", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "fan" }).click();
+  await page.getByLabel("Friend email for BALC-A3").fill("friend-refund@example.test");
+  await page.getByRole("button", { name: "Send to a friend" }).click();
+  const link = await page.getByLabel("Claim link for BALC-A3").inputValue();
+  await page.goto(link);
+  await page.getByRole("button", { name: "Open email wallet and claim" }).click();
+  await expect(page.getByText("BALC-A3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Return ticket" }).click();
+  await expect(page.getByText("original payer")).toBeVisible();
+});
+
+test("returns stop after entry, and a cancelled show refunds the ticket", async ({ page, request }) => {
+  await page.goto("/#/event/lantern-harbor");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "BALC-A4", exact: true }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await expect(page.getByRole("button", { name: "BALC-A4", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "fan" }).click();
+  const payload = await page.getByLabel("Gate code").inputValue();
+  const gate = await page.context().newPage();
+  await gate.goto("/#/gate");
+  await gate.getByRole("button", { name: "gate" }).click();
+  await gate.getByRole("button", { name: "Clock in" }).click();
+  await gate.locator("textarea").fill(payload);
+  await gate.getByRole("button", { name: "Check code" }).click();
+  await expect(gate.getByRole("status").filter({ hasText: "Admitted. Welcome in." })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Return ticket" })).toHaveCount(0);
+  await expect(page.getByText("Returns stop once the ticket is inside")).toBeVisible();
+
+  const bought = await request.post(`${API}/api/buy`, {
+    data: {
+      eventId: "copper-foundry",
+      seatId: "GA-1",
+      owner: "cancel-buyer",
+      ownerLabel: "cancel",
+      email: "cancel@example.test",
+      payment: "card",
+    },
+  });
+  expect(bought.ok()).toBeTruthy();
+  const cancelled = await request.post(`${API}/api/events/cancel`, { data: { eventId: "copper-foundry" } });
+  expect(cancelled.ok()).toBeTruthy();
+  const state = (await cancelled.json()).state;
+  const ticket = state.tickets.find((item: { seatId: string }) => item.seatId === "GA-1");
+  expect(ticket.status).toBe("void");
+  expect(ticket.refundStatus).toBe("paid");
+});
+
+test("a sold-out show offers the waitlist the next returned seat", async ({ page, request }) => {
+  const stateRes = await request.get(`${API}/api/state`);
+  const state = await stateRes.json();
+  const event = state.events.find((item: { id: string }) => item.id === "lantern-harbor");
+  for (const seat of event.seats) {
+    if (event.soldSeatIds.includes(seat.id)) continue;
+    const bought = await request.post(`${API}/api/buy`, {
+      data: {
+        eventId: "lantern-harbor",
+        seatId: seat.id,
+        owner: `fill-${seat.id}`,
+        ownerLabel: seat.id,
+        email: `${seat.id}@example.test`,
+        payment: "card",
+      },
+    });
+    expect(bought.ok()).toBeTruthy();
+  }
+  await page.goto("/#/event/lantern-harbor");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await page.getByRole("button", { name: "Join the waitlist" }).click();
+  await expect(page.getByText("You are on the waitlist")).toBeVisible();
+
+  const sold = await request.get(`${API}/api/state`);
+  const soldState = await sold.json();
+  const held = soldState.tickets.find((item: { owner: string; status: string }) => item.owner === "fill-ORCH-A1" && item.status !== "void")
+    || soldState.tickets.find((item: { eventId: string; status: string }) => item.eventId === "lantern-harbor" && item.status === "active");
+  const returned = await request.post(`${API}/api/return`, { data: { ticketId: held.id, holder: held.owner } });
+  expect(returned.ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByText("A seat opened for you")).toBeVisible();
+});
+
+test("refund paths cover partial, closed, pass-out, after the show, holder-only, waitlist order, and escrow", async ({ request }) => {
+  const buy = async (eventId: string, seatId: string, owner: string) => {
+    const res = await request.post(`${API}/api/buy`, {
+      data: { eventId, seatId, owner, ownerLabel: owner, email: `${owner}@example.test`, payment: "card" },
+    });
+    const body = await res.json();
+    expect(res.ok(), body.error || "buy failed").toBeTruthy();
+    return body.ticket;
+  };
+
+  const partialRules = await request.post(`${API}/api/events/rules`, {
+    data: { id: "lantern-harbor", patch: { fullRefundUntil: Date.now() - 1_000, partialRefundUntil: Date.now() + 3_600_000, partialRefundBps: 5_000 } },
+  });
+  expect(partialRules.ok()).toBeTruthy();
+  const partialTicket = await buy("lantern-harbor", "ORCH-B3", "partial-buyer");
+  const partialReturn = await request.post(`${API}/api/return`, { data: { ticketId: partialTicket.id, holder: "partial-buyer" } });
+  expect(partialReturn.ok()).toBeTruthy();
+  const partialBody = await partialReturn.json();
+  expect(partialBody.refund.bps).toBe(5_000);
+  expect(partialBody.refund.amountLamports).toBe(Math.floor(partialTicket.facePaidLamports / 2));
+  expect(partialBody.state.tickets.find((item: { id: string }) => item.id === partialTicket.id).refundStatus).toBe("partial");
+
+  const closed = await buy("copper-foundry", "GA-2", "closed-buyer");
+  const closedReturn = await request.post(`${API}/api/return`, { data: { ticketId: closed.id, holder: "closed-buyer" } });
+  expect(closedReturn.ok()).toBeFalsy();
+  expect((await closedReturn.json()).error).toMatch(/No refunds now/);
+
+  await request.post(`${API}/api/events/rules`, {
+    data: { id: "lantern-harbor", patch: { fullRefundUntil: Date.now() + 3_600_000, partialRefundUntil: Date.now() + 7_200_000 } },
+  });
+  const passTicket = await buy("lantern-harbor", "ORCH-B4", "pass-buyer");
+  const entered = await request.post(`${API}/api/punch`, {
+    data: { ticketId: passTicket.id, eventId: "lantern-harbor", gate: "gate-demo", action: "enter", owner: "pass-buyer" },
+  });
+  expect(entered.ok()).toBeTruthy();
+  const exited = await request.post(`${API}/api/punch`, {
+    data: { ticketId: passTicket.id, eventId: "lantern-harbor", gate: "gate-demo", action: "exit", owner: "pass-buyer" },
+  });
+  expect(exited.ok()).toBeTruthy();
+  const passReturn = await request.post(`${API}/api/return`, { data: { ticketId: passTicket.id, holder: "pass-buyer" } });
+  expect(passReturn.ok()).toBeFalsy();
+  expect((await passReturn.json()).error).toMatch(/inside or out on a pass/);
+
+  const late = await buy("lantern-harbor", "ORCH-B5", "late-buyer");
+  await request.post(`${API}/api/events/rules`, { data: { id: "lantern-harbor", patch: { endsAt: Date.now() - 1_000 } } });
+  const lateReturn = await request.post(`${API}/api/return`, { data: { ticketId: late.id, holder: "late-buyer" } });
+  expect(lateReturn.ok()).toBeFalsy();
+  expect((await lateReturn.json()).error).toMatch(/show ends/);
+  await request.post(`${API}/api/events/rules`, { data: { id: "lantern-harbor", patch: { endsAt: Date.now() + 75 * 3_600_000 } } });
+
+  const held = await buy("lantern-harbor", "ORCH-B6", "payer-buyer");
+  const moved = await request.post(`${API}/api/transfer`, {
+    data: { ticketId: held.id, owner: "payer-buyer", newOwner: "friend-holder", newLabel: "friend" },
+  });
+  expect(moved.ok()).toBeTruthy();
+  const payerReturn = await request.post(`${API}/api/return`, { data: { ticketId: held.id, holder: "payer-buyer" } });
+  expect(payerReturn.ok()).toBeFalsy();
+  expect((await payerReturn.json()).error).toMatch(/current holder/);
+  const holderReturn = await request.post(`${API}/api/return`, { data: { ticketId: held.id, holder: "friend-holder" } });
+  expect(holderReturn.ok()).toBeTruthy();
+  expect((await holderReturn.json()).refund.payer).toBe("payer-buyer");
+
+  const claimed = await buy("lantern-harbor", "ORCH-B7", "claim-payer");
+  const created = await request.post(`${API}/api/claim/create`, {
+    data: { ticketId: claimed.id, owner: "claim-payer", friendEmail: "claim-friend@example.test" },
+  });
+  const token = (await created.json()).claim.token;
+  const claimedOk = await request.post(`${API}/api/claim`, {
+    data: { token, friendEmail: "claim-friend@example.test", newOwner: "claim-friend", newLabel: "claim-friend@example.test" },
+  });
+  expect(claimedOk.ok()).toBeTruthy();
+  const oldPayer = await request.post(`${API}/api/return`, { data: { ticketId: claimed.id, holder: "claim-payer" } });
+  expect(oldPayer.ok()).toBeFalsy();
+  const friendReturn = await request.post(`${API}/api/return`, { data: { ticketId: claimed.id, holder: "claim-friend" } });
+  expect(friendReturn.ok()).toBeTruthy();
+  expect((await friendReturn.json()).refund.payer).toBe("claim-payer");
+
+  const earlyClaim = await request.post(`${API}/api/escrow/claim`, { data: { eventId: "lantern-harbor" } });
+  expect(earlyClaim.ok()).toBeFalsy();
+  const lateClaim = await request.post(`${API}/api/escrow/claim`, { data: { eventId: "copper-foundry" } });
+  expect(lateClaim.ok()).toBeTruthy();
+
+  const state = await (await request.get(`${API}/api/state`)).json();
+  const lantern = state.events.find((item: { id: string }) => item.id === "lantern-harbor");
+  for (const seat of lantern.seats) {
+    if (lantern.soldSeatIds.includes(seat.id)) continue;
+    await buy("lantern-harbor", seat.id, `order-${seat.id}`);
+  }
+  const first = await request.post(`${API}/api/waitlist`, { data: { eventId: "lantern-harbor", owner: "wait-one", email: "one@example.test" } });
+  const second = await request.post(`${API}/api/waitlist`, { data: { eventId: "lantern-harbor", owner: "wait-two", email: "two@example.test" } });
+  expect(first.ok() && second.ok()).toBeTruthy();
+  const sold = await (await request.get(`${API}/api/state`)).json();
+  const victim = sold.tickets.find((item: { owner: string; status: string }) => item.owner === "order-ORCH-A1" && item.status === "active")
+    || sold.tickets.find((item: { eventId: string; status: string; owner: string }) => item.eventId === "lantern-harbor" && item.status === "active" && item.owner.startsWith("order-"));
+  const freed = await request.post(`${API}/api/return`, { data: { ticketId: victim.id, holder: victim.owner } });
+  expect(freed.ok()).toBeTruthy();
+  const offered = (await freed.json()).state.waitlist;
+  expect(offered.find((item: { owner: string }) => item.owner === "wait-one").status).toBe("offered");
+  expect(offered.find((item: { owner: string }) => item.owner === "wait-two").status).toBe("waiting");
+});
+
 test("gate rejects a stale or missing code and admits a live signed code", async ({ page, context }) => {
   await page.goto("/#/event/lantern-harbor");
   await page.getByRole("button", { name: "Continue with email" }).click();

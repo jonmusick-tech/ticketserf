@@ -31,7 +31,7 @@ It is meant to run on a laptop or a small host. It is not required to read the s
 
 ## Program
 
-`programs/ticketserf` is an Anchor program. It stores events, tickets, purchase tallies, gate staff, and drawing entries. Instructions cover initialize, create event, set rules, set gate rules, unlock transfers, assign gate, mint, buy with SOL, drawing entry and award, transfer, list, resale purchase, punch, pass out, re-enter, cancel, and refund.
+`programs/ticketserf` is an Anchor program. It stores events, tickets, purchase tallies, gate staff, and drawing entries. Instructions cover initialize, create event, set rules, set gate rules, set refund policy, unlock transfers, assign gate, mint, buy with SOL into escrow, drawing entry and award, transfer, list, resale purchase, punch, pass out, re-enter, return, cancel, refund, and escrow claim.
 
 The program ID in `Anchor.toml` is whatever keypair the local build generated. That keypair is gitignored. A public devnet deployment needs its own funded devnet wallet and a recorded program id.
 

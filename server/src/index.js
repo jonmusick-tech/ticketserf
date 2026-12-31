@@ -85,6 +85,8 @@ function seedState() {
     sales: [],
     punches: [],
     claims: [],
+    refunds: [],
+    waitlist: [],
   };
 }
 
@@ -126,14 +128,106 @@ function hydrate(state) {
     event.reentryMax ??= 2;
     event.reentryCutoff ??= 0;
     event.transfersUnlocked ??= false;
+    event.fullRefundUntil ??= event.startsAt - 2 * 24 * 3600_000;
+    event.partialRefundUntil ??= event.startsAt - 12 * 3600_000;
+    event.partialRefundBps ??= 5000;
+    event.feeBearer ??= "artist";
+    event.escrowClaimed ??= false;
   }
   state.claims ??= [];
+  state.refunds ??= [];
+  state.waitlist ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
     ticket.enteredBy ??= ticket.status === "in_venue" || ticket.status === "out_on_pass" ? ticket.owner : null;
+    ticket.payer ??= ticket.owner;
+    ticket.payerEmail ??= ticket.ownerLabel;
+    ticket.refundStatus ??= "none";
+    ticket.refundLamports ??= 0;
   }
   return state;
+}
+
+function refundQuote(event, ticket, now = Date.now()) {
+  if (ticket.status === "void" || ticket.refundStatus === "paid" || ticket.refundStatus === "partial") {
+    return { eligible: false, bps: 0, amountLamports: 0, reason: "This ticket was already returned." };
+  }
+  if (event.cancelled) {
+    return { eligible: true, bps: 10000, amountLamports: ticket.facePaidLamports + event.protocolFeeLamports, reason: "The show was cancelled. Full refund." };
+  }
+  if (ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched") {
+    return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns stop once the ticket is inside or out on a pass." };
+  }
+  if (now >= event.endsAt) return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns close when the show ends." };
+  if (now <= event.fullRefundUntil) {
+    return { eligible: true, bps: 10000, amountLamports: ticket.facePaidLamports + event.protocolFeeLamports, reason: "Full refund." };
+  }
+  if (now <= event.partialRefundUntil) {
+    const face = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10000);
+    return { eligible: true, bps: event.partialRefundBps, amountLamports: face, reason: "Partial refund." };
+  }
+  return { eligible: false, bps: 0, amountLamports: 0, reason: "No refunds now. Resale or transfer instead, if the artist allows it." };
+}
+
+function offerSeat(state, eventId, seatId) {
+  const next = state.waitlist.find((entry) => entry.eventId === eventId && entry.status === "waiting");
+  if (!next) return;
+  next.status = "offered";
+  next.offeredSeatId = seatId;
+  next.offerExpiresAt = Date.now() + 15 * 60_000;
+}
+
+async function stripeRefund(ticket, amountLamports, bps) {
+  if (stripeMode() !== "test" || !ticket.stripePaymentIntent || !ticket.stripeAmountCents) {
+    console.log(`[dry-run] refund ticket=${ticket.id} amount_lamports=${amountLamports} payer=${ticket.payerEmail || ticket.payer}`);
+    return { mode: "dry-run" };
+  }
+  const key = process.env.STRIPE_SECRET_KEY;
+  const cents = Math.max(1, Math.round((ticket.stripeAmountCents * bps) / 10_000));
+  const body = new URLSearchParams({ payment_intent: ticket.stripePaymentIntent, amount: String(cents) });
+  const res = await fetch("https://api.stripe.com/v1/refunds", {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(json.error?.message || "Stripe refund failed.");
+  return { mode: "stripe-test", id: json.id };
+}
+
+async function returnTicket(state, ticketId, holder) {
+  hydrate(state);
+  const ticket = state.tickets.find((item) => item.id === ticketId);
+  if (!ticket) throw new Error("No such ticket.");
+  if (ticket.owner !== holder) throw new Error("Only the current holder can return this ticket.");
+  const event = state.events.find((item) => item.id === ticket.eventId);
+  const quote = refundQuote(event, ticket);
+  if (!quote.eligible) throw new Error(quote.reason);
+  if (ticket.payment === "card") await stripeRefund(ticket, quote.amountLamports, quote.bps);
+  ticket.status = "void";
+  ticket.listPriceLamports = 0;
+  ticket.refundStatus = quote.bps === 10000 ? "paid" : "partial";
+  ticket.refundLamports = quote.amountLamports;
+  event.soldSeatIds = event.soldSeatIds.filter((id) => id !== ticket.seatId);
+  revokePending(state, ticket.id);
+  if (!event.cancelled) offerSeat(state, event.id, ticket.seatId);
+  const record = {
+    id: uid("rfnd"),
+    ticketId: ticket.id,
+    eventId: event.id,
+    holder,
+    payer: ticket.payer,
+    payerEmail: ticket.payerEmail,
+    amountLamports: quote.amountLamports,
+    bps: quote.bps,
+    method: ticket.payment,
+    status: "paid",
+    note: `Refund goes to the original payer, ${ticket.payerEmail || ticket.payer}.`,
+    at: Date.now(),
+  };
+  state.refunds.push(record);
+  return record;
 }
 
 function revokePending(state, ticketId) {
@@ -281,7 +375,8 @@ function rateLimit(ip) {
   }
   rec.n += 1;
   hits.set(ip, rec);
-  return rec.n <= 240;
+  const limit = Number(process.env.RATE_LIMIT || 240);
+  return rec.n <= limit;
 }
 
 async function readBody(req) {
@@ -337,6 +432,9 @@ function buySeat(state, body) {
   const seat = event.seats.find((s) => s.id === body.seatId);
   if (!seat) throw new Error("That seat is not on the map.");
   if (event.soldSeatIds.includes(seat.id)) throw new Error("That seat is taken.");
+  hydrate(state);
+  const offer = state.waitlist.find((entry) => entry.eventId === event.id && entry.status === "offered" && entry.offeredSeatId === seat.id);
+  if (offer && offer.owner !== body.owner) throw new Error("That seat is held for the waitlist.");
   const hash = identityHash(body.email || body.owner);
   const countsTowardLimit = seat.kind === "seat" || seat.kind === "ga";
   const walletCount = state.tickets.filter((t) => t.eventId === event.id && t.owner === body.owner && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length;
@@ -362,7 +460,14 @@ function buySeat(state, body) {
     reentryCount: 0,
     mintedAt: Date.now(),
     payment: body.payment || "card",
+    payer: body.owner,
+    payerEmail: body.email || body.owner,
+    refundStatus: "none",
+    refundLamports: 0,
+    stripePaymentIntent: body.stripePaymentIntent || null,
   };
+  const waiting = state.waitlist.find((entry) => entry.eventId === event.id && entry.owner === body.owner && entry.status === "offered" && entry.offeredSeatId === seat.id);
+  if (waiting) waiting.status = "fulfilled";
   event.soldSeatIds.push(seat.id);
   state.tickets.push(ticket);
   const method = body.payment === "sol" ? "sol" : stripeMode() === "test" ? "card" : "dry-run";
@@ -410,7 +515,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/reset") {
-      ledger = seedState();
+      ledger = hydrate(seedState());
       saveLedger(ledger);
       return send(res, 200, { state: ledger });
     }
@@ -444,6 +549,67 @@ const server = http.createServer(async (req, res) => {
       const claim = (ledger.claims || []).find((item) => item.ticketId === body.ticketId && item.status === "pending");
       if (!claim) throw new Error("There is no open claim to take back.");
       claim.status = "revoked";
+      saveLedger(ledger);
+      return send(res, 200, { state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/return") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      const refund = await returnTicket(ledger, body.ticketId, body.holder);
+      saveLedger(ledger);
+      return send(res, 200, { refund, state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/waitlist") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      hydrate(ledger);
+      const event = ledger.events.find((item) => item.id === body.eventId);
+      if (!event) throw new Error("No such event.");
+      const open = event.seats.some((seat) => !event.soldSeatIds.includes(seat.id));
+      if (open) throw new Error("Seats are still open. The waitlist is for a sold-out show.");
+      let entry = ledger.waitlist.find((item) => item.eventId === body.eventId && item.owner === body.owner && (item.status === "waiting" || item.status === "offered"));
+      if (!entry) {
+        entry = {
+          id: uid("wait"),
+          eventId: body.eventId,
+          owner: body.owner,
+          email: String(body.email || "").trim().toLowerCase(),
+          joinedAt: Date.now(),
+          status: "waiting",
+          offeredSeatId: null,
+          offerExpiresAt: 0,
+        };
+        ledger.waitlist.push(entry);
+      }
+      saveLedger(ledger);
+      return send(res, 200, { entry, state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/events/cancel") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      const event = ledger.events.find((item) => item.id === body.eventId);
+      if (!event) throw new Error("No such event.");
+      if (event.escrowClaimed) throw new Error("The artist already claimed the escrow. A cancellation refund needs that vault.");
+      event.cancelled = true;
+      for (const ticket of ledger.tickets.filter((item) => item.eventId === event.id && item.status !== "void")) {
+        await returnTicket(ledger, ticket.id, ticket.owner);
+      }
+      saveLedger(ledger);
+      return send(res, 200, { state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/escrow/claim") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      hydrate(ledger);
+      const event = ledger.events.find((item) => item.id === body.eventId);
+      if (!event) throw new Error("No such event.");
+      if (event.cancelled) throw new Error("A cancelled show keeps the escrow for refunds.");
+      if (Date.now() <= event.partialRefundUntil) throw new Error("The escrow stays locked until the refund deadline.");
+      event.escrowClaimed = true;
       saveLedger(ledger);
       return send(res, 200, { state: ledger });
     }

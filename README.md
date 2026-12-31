@@ -14,6 +14,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Artist resale rules: face value, cap, royalty, transfer window, or lock.
 - Per-wallet and per-identity purchase limits.
 - Group checkout: several seats, adjacent-seat suggestions, one all-in total.
+- Refund policy on each event, return ticket, waitlist for sold-out shows, and cancellation refunds. SOL face value waits in escrow until the refund deadline.
 - Send a ticket to a friend with a claim link. The friend opens an email wallet and claims it. Until then the buyer still holds it. The demo shows the link instead of sending mail.
 - Drawing mode for a hot show.
 - Soft wallet from an email. Sign-in opens immediately. A passkey is an optional button afterwards, and a dismissed or missing prompt leaves the wallet signed in. No seed phrase in the demo path.
@@ -119,6 +120,7 @@ scripts/demo.sh      one-command local demo
 - [docs/COSTS.md](docs/COSTS.md)
 - [docs/GATE.md](docs/GATE.md)
 - [docs/CLAIMS.md](docs/CLAIMS.md)
+- [docs/REFUNDS.md](docs/REFUNDS.md)
 - [docs/ANTI_SCALPING.md](docs/ANTI_SCALPING.md)
 - [docs/COMPLAINTS.md](docs/COMPLAINTS.md) — public complaints and citations
 - [docs/LEGAL.md](docs/LEGAL.md) — not legal advice

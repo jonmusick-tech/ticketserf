@@ -3,7 +3,7 @@ import { ticketDataUri } from "./lib/art";
 import { DEMO_ONLY, fetchState, loadGateCache, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
 import { buildGatePayload, consumeScan, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
-import { adjacentSuggestions, buySeat, buySeats, claimTicket, createClaim, gateLabel, listTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { adjacentSuggestions, buySeat, buySeats, cancelEventAndRefund, claimEscrow, claimTicket, createClaim, gateLabel, joinWaitlist, listTicket, refundPolicyText, refundQuote, returnTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
 import type { ClaimRecord, EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
@@ -199,6 +199,20 @@ export default function App() {
           onLogin={() => login("fan")}
           online={online}
           held={state.tickets.filter((t) => t.eventId === event.id && t.owner === session?.address && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length}
+          waitlistNote={(() => {
+            const entry = state.waitlist.find((item) => item.eventId === event.id && item.owner === session?.address && (item.status === "waiting" || item.status === "offered"));
+            if (!entry) return "";
+            if (entry.status === "offered") return `A seat opened for you: ${entry.offeredSeatId}. Buy it before the offer moves on.`;
+            const ahead = state.waitlist.filter((item) => item.eventId === event.id && item.status === "waiting" && item.joinedAt < entry.joinedAt).length;
+            return `You are on the waitlist. ${ahead} ${ahead === 1 ? "person is" : "people are"} ahead of you.`;
+          })()}
+          onWaitlist={async () => {
+            if (!session) return setNotice("Sign in to join the waitlist.");
+            await mutate("/api/waitlist", { eventId: event.id, owner: session.address, email: session.email || email }, (s) => {
+              joinWaitlist(s, event.id, session.address, session.email || email);
+              return s;
+            });
+          }}
           onBuy={async (seatIds, payment) => {
             if (!session) return setNotice("Sign in first. The seat will wait. Probably.");
             if (!navigator.onLine) return setNotice("Buying needs a connection. The seat map can wait until the radio returns.");
@@ -277,6 +291,13 @@ export default function App() {
               revokeClaim(s, ticketId, session.address),
             );
           }}
+          onReturn={async (ticketId) => {
+            if (!session) return;
+            await mutate("/api/return", { ticketId, holder: session.address }, (s) => {
+              returnTicket(s, ticketId, session.address);
+              return s;
+            });
+          }}
         />
       )}
       {view === "claim" && (
@@ -319,6 +340,12 @@ export default function App() {
               ev.seats.push({ id: seatId, section: "PASS", row: "X", number: "1", label: seatId, kind: "backstage", priceLamports: 0 });
               return buySeat(s, { eventId, seatId, owner, ownerLabel: owner, email: owner, payment: "comp" });
             });
+          }}
+          onCancel={async (eventId) => {
+            await mutate("/api/events/cancel", { eventId }, (s) => cancelEventAndRefund(s, eventId));
+          }}
+          onClaimEscrow={async (eventId) => {
+            await mutate("/api/escrow/claim", { eventId }, (s) => claimEscrow(s, eventId));
           }}
           onAirdrop={async (artistId, owner) => {
             await mutate("/api/airdrop", { artistId, owner }, async (s) => {
@@ -485,6 +512,8 @@ function EventPage(props: {
   held: number;
   onBuy: (seatIds: string[], payment: "sol" | "card") => void;
   onDraw: () => void;
+  onWaitlist: () => void;
+  waitlistNote: string;
 }) {
   const { event } = props;
   const [seatIds, setSeatIds] = useState<string[]>([]);
@@ -508,6 +537,16 @@ function EventPage(props: {
       <p className="price">{formatUsdFromLamports(unit)} all-in, before anyone invents a convenience.</p>
       <p className="muted">The price is the price.</p>
       {!props.online ? <p className="banner warn">Buying needs a connection. You can look at the map. The checkout waits for the radio.</p> : null}
+      <p className="muted" data-testid="refund-policy">{refundPolicyText(event)}</p>
+      {event.cancelled ? <p className="banner warn">This show was cancelled. Held tickets can be returned for a full refund.</p> : null}
+      {props.waitlistNote ? <p className="banner warn">{props.waitlistNote}</p> : null}
+      {open.length === 0 && event.saleMode !== "draw" ? (
+        <div className="card stack">
+          <h2>Sold out</h2>
+          <p className="muted">Join the waitlist. Returned seats go to the list in order, then to general sale.</p>
+          <button className="btn primary" onClick={props.onWaitlist}>Join the waitlist</button>
+        </div>
+      ) : null}
       {!props.session && (
         <div className="card stack">
           <label>Email for the soft wallet
@@ -581,6 +620,7 @@ function FanPage(props: {
   onList: (ticketId: string, price: number) => void;
   onClaim: (ticketId: string, friendEmail: string) => Promise<ClaimRecord | null>;
   onRevoke: (ticketId: string) => void;
+  onReturn: (ticketId: string) => void;
 }) {
   const mine = props.state.tickets.filter((t) => t.owner === props.session?.address);
   const [to, setTo] = useState("");
@@ -609,7 +649,12 @@ function FanPage(props: {
           const pending = props.state.claims.find((claim) => claim.ticketId === ticket.id && claim.status === "pending");
           return (
             <div className="stack" key={ticket.id}>
-              <TicketCard ticket={ticket} event={props.state.events.find((e) => e.id === ticket.eventId)!} />
+              <TicketCard
+                ticket={ticket}
+                event={props.state.events.find((e) => e.id === ticket.eventId)!}
+                refundNote={props.state.refunds.find((item) => item.ticketId === ticket.id)?.note || ""}
+                onReturn={() => props.onReturn(ticket.id)}
+              />
               <div className="card stack">
                 <h3>Send {ticket.seatLabel} to a friend</h3>
                 <p className="muted">Until they claim it, you still hold it. You can show it, send the link again, or take it back. A claim is a face-value transfer, not a resale.</p>
@@ -654,6 +699,11 @@ function FanPage(props: {
         })}
       </div>
       {mine.length === 0 && <p className="muted">No tickets yet. The serf checked under the rug.</p>}
+      {props.state.tickets.filter((ticket) => ticket.payer === props.session?.address && ticket.status === "void").map((ticket) => (
+        <p className="muted" key={`refund-${ticket.id}`}>
+          {ticket.seatLabel}: refund {ticket.refundStatus === "partial" ? "partial" : "paid"} · {formatUsdFromLamports(ticket.refundLamports)} back to the original payer.
+        </p>
+      ))}
       {mine[0] && (
         <div className="card stack">
           <h3>Transfer or list the first ticket</h3>
@@ -728,7 +778,8 @@ function ClaimPage(props: {
   );
 }
 
-function TicketCard({ ticket, event }: { ticket: TicketRecord; event: EventRecord }) {
+function TicketCard({ ticket, event, refundNote, onReturn }: { ticket: TicketRecord; event: EventRecord; refundNote: string; onReturn: () => void }) {
+  const quote = refundQuote(event, ticket);
   const [qr, setQr] = useState<string>("");
   const [code, setCode] = useState<string>("");
   const [left, setLeft] = useState(QR_WINDOW_SEC);
@@ -776,6 +827,10 @@ function TicketCard({ ticket, event }: { ticket: TicketRecord; event: EventRecor
       ) : null}
       {ticket.status === "in_venue" ? <p>Inside. The ticket stays with this wallet until the show ends or the desk unlocks it.</p> : null}
       {ticket.status === "out_on_pass" ? <p>Out on a pass. Re-entry needs this same wallet. Transfers stay locked.</p> : null}
+      <p className="muted">{refundPolicyText(event)}</p>
+      <p>Refund status: {ticket.refundStatus === "none" ? quote.reason : `${ticket.refundStatus} · ${formatUsdFromLamports(ticket.refundLamports)}`}</p>
+      {refundNote ? <p className="muted">{refundNote}</p> : null}
+      {quote.eligible ? <button className="btn" onClick={onReturn}>Return ticket</button> : null}
     </article>
   );
 }
@@ -790,6 +845,8 @@ function ArtistPage(props: {
   onRules: (id: string, patch: Partial<EventRecord>) => void;
   onPass: (eventId: string, owner: string) => void;
   onAirdrop: (artistId: string, owner: string) => void;
+  onCancel: (eventId: string) => void;
+  onClaimEscrow: (eventId: string) => void;
 }) {
   const [title, setTitle] = useState("Northline Assembly — Late Set");
   const [passTo, setPassTo] = useState("");
@@ -824,6 +881,11 @@ function ArtistPage(props: {
             soldSeatIds: [],
             drawEntries: [],
             artSeed: title.toLowerCase(),
+            fullRefundUntil: base.startsAt - 2 * 24 * 3600_000,
+            partialRefundUntil: base.startsAt - 12 * 3600_000,
+            partialRefundBps: 5_000,
+            feeBearer: "artist",
+            escrowClaimed: false,
           });
         }}>Create event and seat map</button>
         <p className="muted">Admin authority can be a Squads vault. This demo uses the desk wallet and documents the multisig handoff.</p>
@@ -846,6 +908,7 @@ function ArtistPage(props: {
         ))}
       </div>
       <GateRules state={props.state} onRules={props.onRules} />
+      <RefundDesk state={props.state} onRules={props.onRules} onCancel={props.onCancel} onClaim={props.onClaimEscrow} />
       <div className="card stack">
         <h2>Backstage pass and loyalty upgrade</h2>
         <label>Fan wallet<input value={passTo} onChange={(e) => setPassTo(e.target.value)} placeholder={props.session?.address || ""} /></label>
@@ -920,7 +983,63 @@ function VenuePage(props: {
         <button className="btn" onClick={() => props.onStaff(props.state.events[0].id, staff)}>Add to door list</button>
       </div>
       <GateRules state={props.state} onRules={props.onRules} />
+      <RefundDesk state={props.state} onRules={props.onRules} />
     </section>
+  );
+}
+
+function RefundDesk(props: {
+  state: LedgerState;
+  onRules: (id: string, patch: Partial<EventRecord>) => void;
+  onCancel?: (eventId: string) => void;
+  onClaim?: (eventId: string) => void;
+}) {
+  return (
+    <div className="card stack">
+      <h2>Refund policy</h2>
+      <p className="muted">Full refund until a deadline, then a partial percent, then resale or transfer. The desk picks who absorbs card fees.</p>
+      {props.state.events.map((event) => (
+        <div className="stack" key={event.id}>
+          <strong>{event.title}</strong>
+          <p className="muted">{refundPolicyText(event)}</p>
+          <label>Full refund until
+            <input
+              type="datetime-local"
+              value={new Date(event.fullRefundUntil - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
+              onChange={(e) => props.onRules(event.id, { fullRefundUntil: new Date(e.target.value).getTime() })}
+            />
+          </label>
+          <label>Partial refund until
+            <input
+              type="datetime-local"
+              value={new Date(event.partialRefundUntil - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
+              onChange={(e) => props.onRules(event.id, { partialRefundUntil: new Date(e.target.value).getTime() })}
+            />
+          </label>
+          <label>Partial refund percent
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={Math.round(event.partialRefundBps / 100)}
+              onChange={(e) => props.onRules(event.id, { partialRefundBps: Number(e.target.value) * 100 })}
+            />
+          </label>
+          <label>Card processing fees
+            <select
+              value={event.feeBearer}
+              onChange={(e) => props.onRules(event.id, { feeBearer: e.target.value as EventRecord["feeBearer"] })}
+            >
+              <option value="artist">Artist absorbs them</option>
+              <option value="buyer">Buyer absorbs them</option>
+            </select>
+          </label>
+          <p className="muted">{event.escrowClaimed ? "Escrow claimed by the artist." : "SOL face value stays in escrow until the refund deadline."}</p>
+          {props.onClaim ? <button className="btn" onClick={() => props.onClaim?.(event.id)}>Claim escrow after the deadline</button> : null}
+          {props.onCancel ? <button className="btn" onClick={() => props.onCancel?.(event.id)}>Cancel event and refund every ticket</button> : null}
+        </div>
+      ))}
+    </div>
   );
 }
 

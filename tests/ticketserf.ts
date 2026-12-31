@@ -45,6 +45,9 @@ describe("ticketserf", () => {
       program.programId,
     )[0];
   }
+  function escrowPda() {
+    return PublicKey.findProgramAddressSync([Buffer.from("escrow"), event.toBuffer()], program.programId)[0];
+  }
 
   const identity = Array.from({ length: 32 }, (_, i) => i + 1);
   const now = Math.floor(Date.now() / 1000);
@@ -88,13 +91,14 @@ describe("ticketserf", () => {
         transferOpensAt: new anchor.BN(now - 10),
         transferClosesAt: new anchor.BN(now + 80_000),
         saleMode: 0,
-        seatsTotal: 8,
+        seatsTotal: 16,
         cosigner: PublicKey.default,
       })
       .accounts({
         event,
         authority: provider.wallet.publicKey,
         payout: payout.publicKey,
+        escrow: escrowPda(),
         systemProgram: SystemProgram.programId,
       })
       .rpc();
@@ -116,7 +120,7 @@ describe("ticketserf", () => {
         config,
         event,
         buyer: buyer.publicKey,
-        payout: payout.publicKey,
+        escrow: escrowPda(),
         treasury: treasury.publicKey,
         ticket: ticketPda(seat),
         walletTally: walletTally(buyer.publicKey),
@@ -220,7 +224,7 @@ describe("ticketserf", () => {
         config,
         event,
         buyer: owner.publicKey,
-        payout: payout.publicKey,
+        escrow: escrowPda(),
         treasury: treasury.publicKey,
         ticket: ticketPda(seat),
         walletTally: walletTally(owner.publicKey),
@@ -375,7 +379,7 @@ describe("ticketserf", () => {
           config,
           event,
           buyer: limited.publicKey,
-          payout: payout.publicKey,
+          escrow: escrowPda(),
           treasury: treasury.publicKey,
           ticket: ticketPda(seat),
           walletTally: walletTally(limited.publicKey),
@@ -393,5 +397,254 @@ describe("ticketserf", () => {
     } catch (err) {
       assert.include(String(err), "WalletLimit");
     }
+  });
+
+  function returnAccounts(holder: PublicKey, payer: PublicKey, seat: number, hash: number[]) {
+    return {
+      event,
+      ticket: ticketPda(seat),
+      holder,
+      payer,
+      escrow: escrowPda(),
+      walletTally: walletTally(holder),
+      identityTally: identityTally(hash),
+      systemProgram: SystemProgram.programId,
+    };
+  }
+
+  it("holds SOL face value in escrow and refunds a full return to the original payer", async () => {
+    const holder = Keypair.generate();
+    const hash = Array.from({ length: 32 }, (_, i) => 120 + i);
+    const payoutBefore = await provider.connection.getBalance(payout.publicKey);
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now + 10_000),
+        partialRefundUntil: new anchor.BN(now + 20_000),
+        partialRefundBps: 5_000,
+        feeBearer: 0,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    await buySeat(holder, 8, "BALC-A1", hash);
+    const escrowAfterBuy = await provider.connection.getBalance(escrowPda());
+    assert.isAtLeast(escrowAfterBuy, 20_000_000);
+    assert.equal(await provider.connection.getBalance(payout.publicKey), payoutBefore);
+
+    const before = await provider.connection.getBalance(holder.publicKey);
+    await program.methods
+      .returnTicket()
+      .accounts(returnAccounts(holder.publicKey, holder.publicKey, 8, hash))
+      .signers([holder])
+      .rpc();
+    const after = await provider.connection.getBalance(holder.publicKey);
+    assert.isAbove(after, before);
+    const closed = await provider.connection.getAccountInfo(ticketPda(8));
+    assert.isNull(closed);
+  });
+
+  it("pays a partial refund and refuses a return after the window", async () => {
+    const holder = Keypair.generate();
+    const hash = Array.from({ length: 32 }, (_, i) => 140 + i);
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now - 10),
+        partialRefundUntil: new anchor.BN(now + 20_000),
+        partialRefundBps: 5_000,
+        feeBearer: 0,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    await buySeat(holder, 9, "BALC-A2", hash);
+    const escrowBefore = await provider.connection.getBalance(escrowPda());
+    await program.methods
+      .returnTicket()
+      .accounts(returnAccounts(holder.publicKey, holder.publicKey, 9, hash))
+      .signers([holder])
+      .rpc();
+    const escrowAfter = await provider.connection.getBalance(escrowPda());
+    assert.equal(escrowBefore - escrowAfter, 10_000_000);
+
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now - 20),
+        partialRefundUntil: new anchor.BN(now - 10),
+        partialRefundBps: 5_000,
+        feeBearer: 1,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    await buySeat(holder, 9, "BALC-A2", hash);
+    try {
+      await program.methods
+        .returnTicket()
+        .accounts(returnAccounts(holder.publicKey, holder.publicKey, 9, hash))
+        .signers([holder])
+        .rpc();
+      assert.fail("expected closed refund window");
+    } catch (err) {
+      assert.include(String(err), "RefundClosed");
+    }
+  });
+
+  it("blocks a return while inside and after the event, and pays the original payer after a transfer", async () => {
+    const buyerKp = Keypair.generate();
+    const friend = Keypair.generate();
+    const hash = Array.from({ length: 32 }, (_, i) => 160 + i);
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now + 10_000),
+        partialRefundUntil: new anchor.BN(now + 20_000),
+        partialRefundBps: 5_000,
+        feeBearer: 0,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(now + 90_000),
+        graceSecs: new anchor.BN(3600),
+        doorLockSecs: new anchor.BN(0),
+        reentryMode: 1,
+        reentryMax: 0,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+
+    const inside = Keypair.generate();
+    const insideHash = Array.from({ length: 32 }, (_, i) => 170 + i);
+    await buySeat(inside, 10, "BALC-A3", insideHash);
+    await program.methods.punch().accounts(gateAccounts(10)).signers([staff]).rpc();
+    try {
+      await program.methods
+        .returnTicket()
+        .accounts(returnAccounts(inside.publicKey, inside.publicKey, 10, insideHash))
+        .signers([inside])
+        .rpc();
+      assert.fail("expected inside return to fail");
+    } catch (err) {
+      assert.include(String(err), "InsideVenue");
+    }
+    await program.methods.passOut().accounts(gateAccounts(10)).signers([staff]).rpc();
+    try {
+      await program.methods
+        .returnTicket()
+        .accounts(returnAccounts(inside.publicKey, inside.publicKey, 10, insideHash))
+        .signers([inside])
+        .rpc();
+      assert.fail("expected out-on-pass return to fail");
+    } catch (err) {
+      assert.include(String(err), "InsideVenue");
+    }
+
+    await buySeat(buyerKp, 11, "BALC-A4", hash);
+    await program.methods
+      .transferTicket()
+      .accounts({ event, ticket: ticketPda(11), owner: buyerKp.publicKey, newOwner: friend.publicKey })
+      .signers([buyerKp])
+      .rpc();
+    const friendDrop = await provider.connection.requestAirdrop(friend.publicKey, LAMPORTS_PER_SOL);
+    await provider.connection.confirmTransaction(friendDrop);
+    const payerBefore = await provider.connection.getBalance(buyerKp.publicKey);
+    await program.methods
+      .returnTicket()
+      .accounts(returnAccounts(friend.publicKey, buyerKp.publicKey, 11, hash))
+      .signers([friend])
+      .rpc();
+    const payerAfter = await provider.connection.getBalance(buyerKp.publicKey);
+    assert.equal(payerAfter - payerBefore, 20_000_000);
+
+    await buySeat(buyerKp, 11, "BALC-A4", hash);
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(Math.floor(Date.now() / 1000) - 5),
+        graceSecs: new anchor.BN(0),
+        doorLockSecs: new anchor.BN(0),
+        reentryMode: 1,
+        reentryMax: 0,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    try {
+      await program.methods
+        .returnTicket()
+        .accounts(returnAccounts(buyerKp.publicKey, buyerKp.publicKey, 11, hash))
+        .signers([buyerKp])
+        .rpc();
+      assert.fail("expected return after the event to fail");
+    } catch (err) {
+      assert.include(String(err), "EventOver");
+    }
+  });
+
+  it("lets the artist claim escrow after the deadline and refunds every ticket when the show is cancelled", async () => {
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now + 10_000),
+        partialRefundUntil: new anchor.BN(now + 20_000),
+        partialRefundBps: 5_000,
+        feeBearer: 0,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    try {
+      await program.methods
+        .claimEscrow()
+        .accounts({
+          event,
+          authority: provider.wallet.publicKey,
+          payout: payout.publicKey,
+          escrow: escrowPda(),
+        })
+        .rpc();
+      assert.fail("expected claim before the deadline to fail");
+    } catch (err) {
+      assert.include(String(err), "RefundStillOpen");
+    }
+
+    await program.methods
+      .setRefundPolicy({
+        fullRefundUntil: new anchor.BN(now - 30),
+        partialRefundUntil: new anchor.BN(now - 10),
+        partialRefundBps: 5_000,
+        feeBearer: 0,
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    const payoutBefore = await provider.connection.getBalance(payout.publicKey);
+    await program.methods
+      .claimEscrow()
+      .accounts({
+        event,
+        authority: provider.wallet.publicKey,
+        payout: payout.publicKey,
+        escrow: escrowPda(),
+      })
+      .rpc();
+    assert.isAbove(await provider.connection.getBalance(payout.publicKey), payoutBefore);
+
+    const holder = Keypair.generate();
+    const hash = Array.from({ length: 32 }, (_, i) => 180 + i);
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(now + 90_000),
+        graceSecs: new anchor.BN(3600),
+        doorLockSecs: new anchor.BN(0),
+        reentryMode: 1,
+        reentryMax: 0,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+    await buySeat(holder, 12, "BALC-A5", hash);
+    await program.methods.cancelEvent().accounts({ event, authority: provider.wallet.publicKey }).rpc();
+    const before = await provider.connection.getBalance(holder.publicKey);
+    await program.methods
+      .refundTicket()
+      .accounts(returnAccounts(holder.publicKey, holder.publicKey, 12, hash))
+      .signers([holder])
+      .rpc();
+    assert.isAbove(await provider.connection.getBalance(holder.publicKey), before);
   });
 });
