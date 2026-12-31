@@ -54,6 +54,7 @@ export interface EventRecord {
   partialRefundUntil: number;
   partialRefundBps: number;
   feeBearer: "artist" | "buyer";
+  cancelFeeBearer: "artist" | "buyer";
   escrowClaimed: boolean;
   saleMode: SaleMode;
   cancelled: boolean;

@@ -23,7 +23,7 @@ The demo accepts two payment stories:
 - **Devnet SOL**, paid by the fan's wallet to the artist payout account, with a dust protocol fee. No real funds.
 - **Card**, through Stripe **test** mode when a test secret is present. If no key is present, the server logs a dry-run and still issues the demo ticket.
 
-In a live deployment, card acquiring, settlement, chargebacks, and who is merchant of record are operator questions. Stripe's own documentation describes Connect and merchant-of-record patterns; those products have their own contracts. Using a processor does not automatically answer money-transmission questions.
+In a live deployment, card acquiring, settlement, chargebacks, and who is merchant of record are operator questions. This POC models card sales as Stripe Connect destination charges, with the artist or venue as the connected account, payouts held until after the show or the refund deadline, and refunds that reverse the transfer so the connected account is debited automatically. Those products have their own contracts. Using a processor does not automatically answer money-transmission questions. The demo stays in Stripe test mode or a dry-run.
 
 U.S. FinCEN rules treat money transmission as accepting value from one person and transmitting it to another, subject to exclusions and facts-and-circumstances analysis. A person who only moves funds as an integral part of selling its own goods or services may fall outside the money-transmitter definition. A platform that holds buyer funds and later pays third-party sellers is a different fact pattern. Convertible virtual currency adds another layer: FinCEN's 2019 guidance discusses when businesses handling CVC are money transmitters. See [31 CFR Chapter X](https://www.fincen.gov/system/files/shared/MSB_Final_Rule_Definition_and_OtherRegulations.pdf) and [FIN-2019-G001](https://www.fincen.gov/system/files/2019-05/FinCEN%20Guidance%20CVC%20FINAL%20508.pdf).
 
@@ -48,6 +48,8 @@ The FTC Rule on Unfair or Deceptive Fees requires covered live-event ticket sell
 The demo shows face plus protocol fee as the all-in price. A live operator must also include other mandatory charges and must not add a surprise fee after the fan has chosen a seat. Optional items, if any, must be optional.
 
 Refund promises, delivery promises, and "verified fan" claims are also consumer-protection statements. Do not advertise a control the deployment does not actually enforce.
+
+Some states require a full refund when an event is cancelled. California Business and Professions Code section 22507 says the ticket price of a cancelled event shall be fully refunded within 30 calendar days. [Cal. Bus. & Prof. Code § 22507](https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=BPC&sectionNum=22507). New York Arts and Cultural Affairs Law section 23.08 gives an advance-ticket buyer a refund if the performance is cancelled or rescheduled, with stated exceptions. [N.Y. Arts & Cult. Aff. Law § 23.08](https://www.nysenate.gov/legislation/laws/ACA/23.08). The demo defaults a cancellation to a full refund, with the artist covering the card processing fee. An operator who keeps that fee on a cancelled show needs counsel for each state where tickets are sold. This note is not a conclusion that any particular refund is lawful or required.
 
 ## State resale rules
 

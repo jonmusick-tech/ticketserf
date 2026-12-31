@@ -3,7 +3,7 @@ import { ticketDataUri } from "./lib/art";
 import { DEMO_ONLY, fetchState, loadGateCache, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
 import { buildGatePayload, consumeScan, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
-import { adjacentSuggestions, buySeat, buySeats, cancelEventAndRefund, claimEscrow, claimTicket, createClaim, gateLabel, joinWaitlist, listTicket, refundPolicyText, refundQuote, returnTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { adjacentSuggestions, buySeat, buySeats, cancelEventAndRefund, claimEscrow, claimTicket, createClaim, gateLabel, joinWaitlist, listTicket, payoutHoldUntil, refundPolicyText, refundQuote, returnTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
 import type { ClaimRecord, EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
@@ -538,7 +538,7 @@ function EventPage(props: {
       <p className="muted">The price is the price.</p>
       {!props.online ? <p className="banner warn">Buying needs a connection. You can look at the map. The checkout waits for the radio.</p> : null}
       <p className="muted" data-testid="refund-policy">{refundPolicyText(event)}</p>
-      {event.cancelled ? <p className="banner warn">This show was cancelled. Held tickets can be returned for a full refund.</p> : null}
+      {event.cancelled ? <p className="banner warn">{event.cancelFeeBearer === "buyer" ? "This show was cancelled. The refund is the ticket price minus the processing fee." : "This show was cancelled. Tickets are refunded in full."}</p> : null}
       {props.waitlistNote ? <p className="banner warn">{props.waitlistNote}</p> : null}
       {open.length === 0 && event.saleMode !== "draw" ? (
         <div className="card stack">
@@ -783,6 +783,7 @@ function ClaimPage(props: {
 
 function TicketCard({ ticket, event, refundNote, onReturn }: { ticket: TicketRecord; event: EventRecord; refundNote: string; onReturn: () => void }) {
   const quote = refundQuote(event, ticket);
+  const [confirmReturn, setConfirmReturn] = useState(false);
   const [qr, setQr] = useState<string>("");
   const [code, setCode] = useState<string>("");
   const [left, setLeft] = useState(QR_WINDOW_SEC);
@@ -833,7 +834,24 @@ function TicketCard({ ticket, event, refundNote, onReturn }: { ticket: TicketRec
       <p className="muted">{refundPolicyText(event)}</p>
       <p>Refund status: {ticket.refundStatus === "none" ? quote.reason : `${ticket.refundStatus} · ${formatUsdFromLamports(ticket.refundLamports)}`}</p>
       {refundNote ? <p className="muted">{refundNote}</p> : null}
-      {quote.eligible ? <button className="btn" onClick={onReturn}>Return ticket</button> : null}
+      {quote.eligible && !confirmReturn ? <button className="btn" onClick={() => setConfirmReturn(true)}>Return ticket</button> : null}
+      {quote.eligible && confirmReturn ? (
+        <div className="stack">
+          <p>The original payer will receive {formatUsdFromLamports(quote.amountLamports)}.</p>
+          {quote.processingFeeLamports > 0 ? (
+            <p className="muted">
+              The card processor keeps {formatUsdFromLamports(quote.processingFeeLamports)}.
+              {quote.feeBearer === "buyer"
+                ? ` This return subtracts that fee from the ${formatUsdFromLamports(quote.policyLamports)} ticket refund.`
+                : " The artist covers that fee, so it is not subtracted."}
+            </p>
+          ) : null}
+          <div className="row">
+            <button className="btn primary" onClick={onReturn}>Confirm return</button>
+            <button className="btn" onClick={() => setConfirmReturn(false)}>Keep ticket</button>
+          </div>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -887,7 +905,8 @@ function ArtistPage(props: {
             fullRefundUntil: base.startsAt - 2 * 24 * 3600_000,
             partialRefundUntil: base.startsAt - 12 * 3600_000,
             partialRefundBps: 5_000,
-            feeBearer: "artist",
+            feeBearer: "buyer",
+            cancelFeeBearer: "artist",
             escrowClaimed: false,
           });
         }}>Create event and seat map</button>
@@ -1000,7 +1019,7 @@ function RefundDesk(props: {
   return (
     <div className="card stack">
       <h2>Refund policy</h2>
-      <p className="muted">Full refund until a deadline, then a partial percent, then resale or transfer. The desk picks who absorbs card fees.</p>
+      <p className="muted">Full refund until a deadline, then a partial percent, then resale or transfer. The desk picks who covers the card processing fee on a voluntary return, and whether a cancellation refund is full.</p>
       {props.state.events.map((event) => (
         <div className="stack" key={event.id}>
           <strong>{event.title}</strong>
@@ -1028,15 +1047,26 @@ function RefundDesk(props: {
               onChange={(e) => props.onRules(event.id, { partialRefundBps: Number(e.target.value) * 100 })}
             />
           </label>
-          <label>Card processing fees
+          <label>Voluntary return processing fee
             <select
               value={event.feeBearer}
               onChange={(e) => props.onRules(event.id, { feeBearer: e.target.value as EventRecord["feeBearer"] })}
             >
-              <option value="artist">Artist absorbs them</option>
-              <option value="buyer">Buyer absorbs them</option>
+              <option value="buyer">Fan covers the fee</option>
+              <option value="artist">Artist covers the fee</option>
             </select>
           </label>
+          <label>Cancelled show refund
+            <select
+              value={event.cancelFeeBearer}
+              onChange={(e) => props.onRules(event.id, { cancelFeeBearer: e.target.value as EventRecord["cancelFeeBearer"] })}
+            >
+              <option value="artist">Full refund, artist covers the fee</option>
+              <option value="buyer">Refund minus the processing fee</option>
+            </select>
+          </label>
+          {event.cancelFeeBearer === "buyer" ? <p className="banner warn">Some states require a full refund when a show is cancelled. Check that rule before keeping the fee.</p> : null}
+          <p className="muted">Card payouts stay held until {new Date(payoutHoldUntil(event)).toLocaleString()}, after the show or the refund deadline, whichever is later.</p>
           <p className="muted">{event.escrowClaimed ? "Escrow claimed by the artist." : "SOL face value stays in escrow until the refund deadline."}</p>
           {props.onClaim ? <button className="btn" onClick={() => props.onClaim?.(event.id)}>Claim escrow after the deadline</button> : null}
           {props.onCancel ? <button className="btn" onClick={() => props.onCancel?.(event.id)}>Cancel event and refund every ticket</button> : null}

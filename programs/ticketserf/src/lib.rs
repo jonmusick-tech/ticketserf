@@ -102,7 +102,8 @@ pub mod ticketserf {
         event.full_refund_until = args.starts_at.saturating_sub(FULL_REFUND_LEAD_SECS);
         event.partial_refund_until = args.starts_at.saturating_sub(PARTIAL_REFUND_LEAD_SECS);
         event.partial_refund_bps = 5_000;
-        event.fee_bearer = FEE_ARTIST;
+        event.fee_bearer = FEE_BUYER;
+        event.cancel_fee_bearer = FEE_ARTIST;
         event.escrow_claimed = false;
         event.bump = ctx.bumps.event;
 
@@ -115,6 +116,7 @@ pub mod ticketserf {
     pub fn set_refund_policy(ctx: Context<AuthEvent>, args: SetRefundPolicyArgs) -> Result<()> {
         require!(args.partial_refund_bps <= 10_000, TicketError::BadRule);
         require!(args.fee_bearer <= FEE_BUYER, TicketError::BadRule);
+        require!(args.cancel_fee_bearer <= FEE_BUYER, TicketError::BadRule);
         require!(
             args.partial_refund_until >= args.full_refund_until,
             TicketError::BadWindow
@@ -124,6 +126,7 @@ pub mod ticketserf {
         event.partial_refund_until = args.partial_refund_until;
         event.partial_refund_bps = args.partial_refund_bps;
         event.fee_bearer = args.fee_bearer;
+        event.cancel_fee_bearer = args.cancel_fee_bearer;
         Ok(())
     }
 
@@ -746,6 +749,7 @@ pub struct SetRefundPolicyArgs {
     pub partial_refund_until: i64,
     pub partial_refund_bps: u16,
     pub fee_bearer: u8,
+    pub cancel_fee_bearer: u8,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -804,6 +808,7 @@ pub struct Event {
     pub partial_refund_until: i64,
     pub partial_refund_bps: u16,
     pub fee_bearer: u8,
+    pub cancel_fee_bearer: u8,
     pub escrow_claimed: bool,
     pub bump: u8,
 }

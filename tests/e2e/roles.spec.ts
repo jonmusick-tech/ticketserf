@@ -188,6 +188,9 @@ test("refund policy is shown before purchase and a return puts the seat back", a
   await page.getByRole("button", { name: "fan" }).click();
   await expect(page.getByText("Full refund until").first()).toBeVisible();
   await page.getByRole("button", { name: "Return ticket" }).click();
+  await expect(page.getByText("The original payer will receive")).toBeVisible();
+  await expect(page.getByText("subtracts that fee")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm return" }).click();
   await expect(page.getByText("refund paid")).toBeVisible();
   await page.goto("/#/event/lantern-harbor");
   await expect(page.getByRole("button", { name: "ORCH-A7", exact: true })).toBeEnabled();
@@ -202,6 +205,7 @@ test("a group order can return one ticket and keep the other", async ({ page }) 
   await expect(page.getByRole("button", { name: "BALC-A1", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "fan" }).click();
   await page.getByRole("button", { name: "Return ticket" }).first().click();
+  await page.getByRole("button", { name: "Confirm return" }).click();
   await expect(page.getByText("BALC-A2", { exact: true })).toBeVisible();
   await expect(page.getByText("refund paid")).toBeVisible();
 });
@@ -220,6 +224,7 @@ test("a claimed ticket returns only for the holder and refunds the original paye
   await page.getByRole("button", { name: "Open email wallet and claim" }).click();
   await expect(page.getByText("BALC-A3", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Return ticket" }).click();
+  await page.getByRole("button", { name: "Confirm return" }).click();
   await expect(page.getByText("original payer")).toBeVisible();
 });
 
@@ -259,6 +264,8 @@ test("returns stop after entry, and a cancelled show refunds the ticket", async 
   const ticket = state.tickets.find((item: { seatId: string }) => item.seatId === "GA-1");
   expect(ticket.status).toBe("void");
   expect(ticket.refundStatus).toBe("paid");
+  const copper = state.events.find((item: { id: string }) => item.id === "copper-foundry");
+  expect(ticket.refundLamports).toBe(copper.facePriceLamports + copper.protocolFeeLamports);
 });
 
 test("a sold-out show offers the waitlist the next returned seat", async ({ page, request }) => {
@@ -313,7 +320,9 @@ test("refund paths cover partial, closed, pass-out, after the show, holder-only,
   expect(partialReturn.ok()).toBeTruthy();
   const partialBody = await partialReturn.json();
   expect(partialBody.refund.bps).toBe(5_000);
-  expect(partialBody.refund.amountLamports).toBe(Math.floor(partialTicket.facePaidLamports / 2));
+  const feeUsd = Math.round((((partialTicket.facePaidLamports + 5_000) / 1_000_000_000) * 140 * 0.029 + 0.3) * 100) / 100;
+  const feeLamports = Math.round((feeUsd / 140) * 1_000_000_000);
+  expect(partialBody.refund.amountLamports).toBe(Math.floor(partialTicket.facePaidLamports / 2) - feeLamports);
   expect(partialBody.state.tickets.find((item: { id: string }) => item.id === partialTicket.id).refundStatus).toBe("partial");
 
   const closed = await buy("copper-foundry", "GA-2", "closed-buyer");
@@ -393,6 +402,53 @@ test("refund paths cover partial, closed, pass-out, after the show, holder-only,
   const offered = (await freed.json()).state.waitlist;
   expect(offered.find((item: { owner: string }) => item.owner === "wait-one").status).toBe("offered");
   expect(offered.find((item: { owner: string }) => item.owner === "wait-two").status).toBe("waiting");
+});
+
+test("the desk can choose who covers the processing fee", async ({ request }) => {
+  const buy = async (seatId: string, owner: string) => {
+    const res = await request.post(`${API}/api/buy`, {
+      data: { eventId: "lantern-harbor", seatId, owner, ownerLabel: owner, email: `${owner}@example.test`, payment: "card" },
+    });
+    const body = await res.json();
+    expect(res.ok(), body.error || "buy failed").toBeTruthy();
+    return body.ticket;
+  };
+  const feeFor = (ticket: { facePaidLamports: number }) => {
+    const feeUsd = Math.round((((ticket.facePaidLamports + 5_000) / 1_000_000_000) * 140 * 0.029 + 0.3) * 100) / 100;
+    return Math.round((feeUsd / 140) * 1_000_000_000);
+  };
+
+  const artistCovers = await request.post(`${API}/api/events/rules`, {
+    data: { id: "lantern-harbor", patch: { feeBearer: "artist", cancelFeeBearer: "artist" } },
+  });
+  expect(artistCovers.ok()).toBeTruthy();
+  const covered = await buy("ORCH-A8", "fee-artist");
+  const coveredReturn = await request.post(`${API}/api/return`, { data: { ticketId: covered.id, holder: "fee-artist" } });
+  expect(coveredReturn.ok()).toBeTruthy();
+  expect((await coveredReturn.json()).refund.amountLamports).toBe(covered.facePaidLamports + 5_000);
+
+  const fanCovers = await request.post(`${API}/api/events/rules`, {
+    data: { id: "lantern-harbor", patch: { feeBearer: "buyer" } },
+  });
+  expect(fanCovers.ok()).toBeTruthy();
+  const voluntary = await buy("BALC-A5", "fee-fan");
+  const voluntaryReturn = await request.post(`${API}/api/return`, { data: { ticketId: voluntary.id, holder: "fee-fan" } });
+  expect(voluntaryReturn.ok()).toBeTruthy();
+  expect((await voluntaryReturn.json()).refund.amountLamports).toBe(voluntary.facePaidLamports + 5_000 - feeFor(voluntary));
+
+  const cancelKeepsFee = await request.post(`${API}/api/events/rules`, {
+    data: { id: "marisol-redcedar", patch: { cancelFeeBearer: "buyer" } },
+  });
+  expect(cancelKeepsFee.ok()).toBeTruthy();
+  const drawn = await request.post(`${API}/api/buy`, {
+    data: { eventId: "marisol-redcedar", seatId: "GA-1", owner: "fee-cancel", ownerLabel: "fee-cancel", email: "fee-cancel@example.test", payment: "draw" },
+  });
+  expect(drawn.ok()).toBeTruthy();
+  const drawnTicket = (await drawn.json()).ticket;
+  const cancelled = await request.post(`${API}/api/events/cancel`, { data: { eventId: "marisol-redcedar" } });
+  expect(cancelled.ok()).toBeTruthy();
+  const refunded = (await cancelled.json()).state.tickets.find((item: { id: string }) => item.id === drawnTicket.id);
+  expect(refunded.refundLamports).toBe(drawnTicket.facePaidLamports + 5_000 - feeFor(drawnTicket));
 });
 
 test("gate rejects a stale or missing code and admits a live signed code", async ({ page, context }) => {

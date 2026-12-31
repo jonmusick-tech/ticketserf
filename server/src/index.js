@@ -109,6 +109,12 @@ function event(id, artistId, artistName, venueId, venueName, title, startsAt, do
     reentryMax: 2,
     reentryCutoff: 0,
     transfersUnlocked: false,
+    fullRefundUntil: startsAt - 2 * 24 * 3600_000,
+    partialRefundUntil: startsAt - 12 * 3600_000,
+    partialRefundBps: 5000,
+    feeBearer: "buyer",
+    cancelFeeBearer: "artist",
+    escrowClaimed: false,
     saleMode,
     cancelled: false,
     seats,
@@ -131,7 +137,12 @@ function hydrate(state) {
     event.fullRefundUntil ??= event.startsAt - 2 * 24 * 3600_000;
     event.partialRefundUntil ??= event.startsAt - 12 * 3600_000;
     event.partialRefundBps ??= 5000;
-    event.feeBearer ??= "artist";
+    if (event.cancelFeeBearer == null) {
+      event.feeBearer = "buyer";
+      event.cancelFeeBearer = "artist";
+    }
+    event.feeBearer ??= "buyer";
+    event.cancelFeeBearer ??= "artist";
     event.escrowClaimed ??= false;
   }
   state.claims ??= [];
@@ -149,25 +160,75 @@ function hydrate(state) {
   return state;
 }
 
+function lamportsToUsd(lamports) {
+  return (lamports / 1_000_000_000) * 140;
+}
+
+function cardProcessingFeeLamports(chargeLamports) {
+  if (chargeLamports <= 0) return 0;
+  const feeUsd = Math.round((lamportsToUsd(chargeLamports) * 0.029 + 0.3) * 100) / 100;
+  return Math.round((feeUsd / 140) * 1_000_000_000);
+}
+
+function lamportsToCents(lamports) {
+  return Math.max(0, Math.round(lamportsToUsd(lamports) * 100));
+}
+
+function applyCardFee(event, ticket, policyLamports, bearer) {
+  const card = ticket.payment === "card" || ticket.payment === "draw";
+  const processingFeeLamports = card ? cardProcessingFeeLamports(ticket.facePaidLamports + event.protocolFeeLamports) : 0;
+  if (!card || bearer === "artist" || processingFeeLamports <= 0) return { amountLamports: policyLamports, processingFeeLamports };
+  return { amountLamports: Math.max(0, policyLamports - processingFeeLamports), processingFeeLamports };
+}
+
 function refundQuote(event, ticket, now = Date.now()) {
   if (ticket.status === "void" || ticket.refundStatus === "paid" || ticket.refundStatus === "partial") {
     return { eligible: false, bps: 0, amountLamports: 0, reason: "This ticket was already returned." };
   }
   if (event.cancelled) {
-    return { eligible: true, bps: 10000, amountLamports: ticket.facePaidLamports + event.protocolFeeLamports, reason: "The show was cancelled. Full refund." };
+    const policyLamports = ticket.facePaidLamports + event.protocolFeeLamports;
+    const bearer = event.cancelFeeBearer || "artist";
+    const applied = applyCardFee(event, ticket, policyLamports, bearer);
+    return { eligible: true, bps: 10000, policyLamports, feeBearer: bearer, ...applied, reason: "The show was cancelled." };
   }
   if (ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched") {
     return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns stop once the ticket is inside or out on a pass." };
   }
   if (now >= event.endsAt) return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns close when the show ends." };
   if (now <= event.fullRefundUntil) {
-    return { eligible: true, bps: 10000, amountLamports: ticket.facePaidLamports + event.protocolFeeLamports, reason: "Full refund." };
+    const policyLamports = ticket.facePaidLamports + event.protocolFeeLamports;
+    const bearer = event.feeBearer || "buyer";
+    const applied = applyCardFee(event, ticket, policyLamports, bearer);
+    return { eligible: true, bps: 10000, policyLamports, feeBearer: bearer, ...applied, reason: "Full refund." };
   }
   if (now <= event.partialRefundUntil) {
-    const face = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10000);
-    return { eligible: true, bps: event.partialRefundBps, amountLamports: face, reason: "Partial refund." };
+    const policyLamports = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10000);
+    const bearer = event.feeBearer || "buyer";
+    const applied = applyCardFee(event, ticket, policyLamports, bearer);
+    return { eligible: true, bps: event.partialRefundBps, policyLamports, feeBearer: bearer, ...applied, reason: "Partial refund." };
   }
   return { eligible: false, bps: 0, amountLamports: 0, reason: "No refunds now. Resale or transfer instead, if the artist allows it." };
+}
+
+function connectedAccount() {
+  const id = process.env.STRIPE_CONNECTED_ACCOUNT || "";
+  return id.startsWith("acct_") ? id : "";
+}
+
+function payoutHoldUntil(event) {
+  return Math.max(event.endsAt, event.partialRefundUntil);
+}
+
+async function stripeForm(path, params) {
+  const key = process.env.STRIPE_SECRET_KEY;
+  const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(json.error?.message || "Stripe request failed.");
+  return json;
 }
 
 function offerSeat(state, eventId, seatId) {
@@ -178,22 +239,54 @@ function offerSeat(state, eventId, seatId) {
   next.offerExpiresAt = Date.now() + 15 * 60_000;
 }
 
-async function stripeRefund(ticket, amountLamports, bps) {
-  if (stripeMode() !== "test" || !ticket.stripePaymentIntent || !ticket.stripeAmountCents) {
-    console.log(`[dry-run] refund ticket=${ticket.id} amount_lamports=${amountLamports} payer=${ticket.payerEmail || ticket.payer}`);
+async function stripeDestinationCharge(event, chargeLamports) {
+  const cents = Math.max(1, lamportsToCents(chargeLamports));
+  const holdUntil = payoutHoldUntil(event);
+  const account = connectedAccount();
+  if (stripeMode() !== "test" || !account) {
+    console.log(`[dry-run] connect destination charge cents=${cents} destination=${account || "unset"} payout_hold_until=${new Date(holdUntil).toISOString()} reverse_transfer=true`);
+    return { mode: "dry-run", paymentIntent: null, cents, holdUntil, connectedAccount: account || null };
+  }
+  await stripeForm(`accounts/${account}`, {
+    "settings[payouts][schedule][interval]": "manual",
+  });
+  const intent = await stripeForm("payment_intents", {
+    amount: String(cents),
+    currency: "usd",
+    "payment_method_types[]": "card",
+    payment_method: "pm_card_visa",
+    confirm: "true",
+    "transfer_data[destination]": account,
+    on_behalf_of: account,
+    "metadata[event]": event.id,
+    "metadata[payout_hold_until]": String(holdUntil),
+  });
+  return { mode: "stripe-test", paymentIntent: intent.id, cents, holdUntil, connectedAccount: account };
+}
+
+async function stripeRefund(ticket, amountLamports) {
+  const card = ticket.payment === "card" || ticket.payment === "draw";
+  if (!card || stripeMode() !== "test" || !ticket.stripePaymentIntent || !ticket.stripeAmountCents) {
+    console.log(`[dry-run] refund ticket=${ticket.id} amount_lamports=${amountLamports} reverse_transfer=true payer=${ticket.payerEmail || ticket.payer}`);
     return { mode: "dry-run" };
   }
-  const key = process.env.STRIPE_SECRET_KEY;
-  const cents = Math.max(1, Math.round((ticket.stripeAmountCents * bps) / 10_000));
-  const body = new URLSearchParams({ payment_intent: ticket.stripePaymentIntent, amount: String(cents) });
-  const res = await fetch("https://api.stripe.com/v1/refunds", {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" },
-    body,
+  if (amountLamports <= 0) return { mode: "stripe-test", id: null };
+  const chargeLamports = ticket.chargeLamports || ticket.facePaidLamports + (ticket.protocolFeeLamports || 0);
+  const cents = Math.max(1, Math.round((ticket.stripeAmountCents * amountLamports) / chargeLamports));
+  const json = await stripeForm("refunds", {
+    payment_intent: ticket.stripePaymentIntent,
+    amount: String(Math.min(cents, ticket.stripeAmountCents)),
+    reverse_transfer: "true",
   });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.error?.message || "Stripe refund failed.");
   return { mode: "stripe-test", id: json.id };
+}
+
+function feeNote(ticket, quote) {
+  if (ticket.payment !== "card" && ticket.payment !== "draw") return "SOL returns from the event escrow to the original payer.";
+  const feeUsd = lamportsToUsd(quote.processingFeeLamports || 0).toFixed(2);
+  const amountUsd = lamportsToUsd(quote.amountLamports).toFixed(2);
+  if (quote.feeBearer === "buyer") return `The fan covered the $${feeUsd} processing fee. The refund is $${amountUsd}.`;
+  return "The artist covered the card processing fee.";
 }
 
 async function returnTicket(state, ticketId, holder) {
@@ -204,7 +297,7 @@ async function returnTicket(state, ticketId, holder) {
   const event = state.events.find((item) => item.id === ticket.eventId);
   const quote = refundQuote(event, ticket);
   if (!quote.eligible) throw new Error(quote.reason);
-  if (ticket.payment === "card") await stripeRefund(ticket, quote.amountLamports, quote.bps);
+  if (ticket.payment === "card" || ticket.payment === "draw") await stripeRefund(ticket, quote.amountLamports);
   ticket.status = "void";
   ticket.listPriceLamports = 0;
   ticket.refundStatus = quote.bps === 10000 ? "paid" : "partial";
@@ -223,7 +316,7 @@ async function returnTicket(state, ticketId, holder) {
     bps: quote.bps,
     method: ticket.payment,
     status: "paid",
-    note: `Refund goes to the original payer, ${ticket.payerEmail || ticket.payer}.`,
+    note: `Refund goes to the original payer, ${ticket.payerEmail || ticket.payer}. ${feeNote(ticket, quote)}`,
     at: Date.now(),
   };
   state.refunds.push(record);
@@ -321,7 +414,7 @@ function claimTicket(state, body) {
 function loadLedger() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (!fs.existsSync(LEDGER_PATH)) {
-    const seeded = seedState();
+    const seeded = hydrate(seedState());
     fs.writeFileSync(LEDGER_PATH, JSON.stringify(seeded, null, 2));
     return seeded;
   }
@@ -464,7 +557,12 @@ function buySeat(state, body) {
     payerEmail: body.email || body.owner,
     refundStatus: "none",
     refundLamports: 0,
-    stripePaymentIntent: body.stripePaymentIntent || null,
+    stripePaymentIntent: body.charges?.[seat.id]?.paymentIntent || null,
+    stripeAmountCents: body.charges?.[seat.id]?.cents || null,
+    stripeConnectedAccount: body.charges?.[seat.id]?.connectedAccount || null,
+    payoutHoldUntil: body.charges?.[seat.id]?.holdUntil || null,
+    protocolFeeLamports: event.protocolFeeLamports,
+    chargeLamports: event.facePriceLamports + event.protocolFeeLamports,
   };
   const waiting = state.waitlist.find((entry) => entry.eventId === event.id && entry.owner === body.owner && entry.status === "offered" && entry.offeredSeatId === seat.id);
   if (waiting) waiting.status = "fulfilled";
@@ -506,6 +604,7 @@ const server = http.createServer(async (req, res) => {
         cluster: process.env.SOLANA_CLUSTER || "localnet",
         programId: programId(),
         stripe: stripeMode(),
+        connect: stripeMode() === "test" && connectedAccount() ? "configured" : "dry-run",
       });
     }
 
@@ -523,10 +622,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/buy") {
       const body = await readBody(req);
       ledger = loadLedger();
-      if (body.payment === "card" && stripeMode() === "test") {
-        // Test-mode Checkout would be created here. Without a public success URL in this
-        // local demo, a test key still records the sale as card after the dry path.
-        console.log("[stripe-test] checkout requested; local demo fulfills after test-mode intent");
+      if (body.payment === "card" || !body.payment) {
+        const preview = structuredClone(ledger);
+        buyMany(preview, { ...body, charges: {} });
+        const event = ledger.events.find((item) => item.id === body.eventId);
+        if (!event) throw new Error("No such event.");
+        const seatIds = Array.isArray(body.seatIds) && body.seatIds.length ? body.seatIds : body.seatId ? [body.seatId] : [];
+        body.charges = {};
+        for (const seatId of seatIds) {
+          body.charges[seatId] = await stripeDestinationCharge(event, event.facePriceLamports + event.protocolFeeLamports);
+        }
       }
       const tickets = buyMany(ledger, body);
       saveLedger(ledger);

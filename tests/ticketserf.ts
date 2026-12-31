@@ -104,6 +104,8 @@ describe("ticketserf", () => {
       .rpc();
     const ev = await program.account.event.fetch(event);
     assert.equal(ev.name, "Night Windows");
+    assert.equal(ev.feeBearer, 1);
+    assert.equal(ev.cancelFeeBearer, 0);
   });
 
   it("mints a seat for a paying fan", async () => {
@@ -421,7 +423,8 @@ describe("ticketserf", () => {
         fullRefundUntil: new anchor.BN(now + 10_000),
         partialRefundUntil: new anchor.BN(now + 20_000),
         partialRefundBps: 5_000,
-        feeBearer: 0,
+        feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();
@@ -450,7 +453,8 @@ describe("ticketserf", () => {
         fullRefundUntil: new anchor.BN(now - 10),
         partialRefundUntil: new anchor.BN(now + 20_000),
         partialRefundBps: 5_000,
-        feeBearer: 0,
+        feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();
@@ -470,6 +474,7 @@ describe("ticketserf", () => {
         partialRefundUntil: new anchor.BN(now - 10),
         partialRefundBps: 5_000,
         feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();
@@ -495,7 +500,8 @@ describe("ticketserf", () => {
         fullRefundUntil: new anchor.BN(now + 10_000),
         partialRefundUntil: new anchor.BN(now + 20_000),
         partialRefundBps: 5_000,
-        feeBearer: 0,
+        feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();
@@ -584,7 +590,8 @@ describe("ticketserf", () => {
         fullRefundUntil: new anchor.BN(now + 10_000),
         partialRefundUntil: new anchor.BN(now + 20_000),
         partialRefundBps: 5_000,
-        feeBearer: 0,
+        feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();
@@ -608,7 +615,8 @@ describe("ticketserf", () => {
         fullRefundUntil: new anchor.BN(now - 30),
         partialRefundUntil: new anchor.BN(now - 10),
         partialRefundBps: 5_000,
-        feeBearer: 0,
+        feeBearer: 1,
+        cancelFeeBearer: 0,
       })
       .accounts({ event, authority: provider.wallet.publicKey })
       .rpc();

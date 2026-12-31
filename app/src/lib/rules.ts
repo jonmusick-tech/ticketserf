@@ -1,5 +1,6 @@
 import type { ClaimRecord, EventRecord, GateLabel, LedgerState, RefundRecord, Seat, TicketRecord, WaitlistEntry } from "./types";
 import { sha256Hex } from "./identity";
+import { formatUsdFromLamports } from "./seed";
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -30,7 +31,15 @@ export function hydrateLedger(state: LedgerState): LedgerState {
     event.fullRefundUntil ??= event.startsAt - 2 * 24 * 3600_000;
     event.partialRefundUntil ??= event.startsAt - 12 * 3600_000;
     event.partialRefundBps ??= 5_000;
-    event.feeBearer ??= "artist";
+    // Ledgers saved before the fee decision have no cancelFeeBearer. Those events
+    // pick up the new defaults once: the fan covers a voluntary return, and a
+    // cancelled show refunds in full.
+    if (event.cancelFeeBearer == null) {
+      event.feeBearer = "buyer";
+      event.cancelFeeBearer = "artist";
+    }
+    event.feeBearer ??= "buyer";
+    event.cancelFeeBearer ??= "artist";
     event.escrowClaimed ??= false;
   }
   state.claims ??= [];
@@ -55,60 +64,96 @@ export interface RefundQuote {
   eligible: boolean;
   bps: number;
   amountLamports: number;
+  policyLamports: number;
+  processingFeeLamports: number;
+  feeBearer: "artist" | "buyer";
   reason: string;
+}
+
+/** Demo card fee: 2.9% of the charge plus $0.30, in the same pretend dollars as the seat map. */
+export function cardProcessingFeeLamports(chargeLamports: number): number {
+  if (chargeLamports <= 0) return 0;
+  const usd = (chargeLamports / 1_000_000_000) * 140;
+  const feeUsd = Math.round((usd * 0.029 + 0.3) * 100) / 100;
+  return Math.round((feeUsd / 140) * 1_000_000_000);
+}
+
+export function payoutHoldUntil(event: EventRecord): number {
+  return Math.max(event.endsAt, event.partialRefundUntil);
+}
+
+function applyCardFee(
+  event: EventRecord,
+  ticket: TicketRecord,
+  policyLamports: number,
+  bearer: "artist" | "buyer",
+): { amountLamports: number; processingFeeLamports: number } {
+  const card = ticket.payment === "card" || ticket.payment === "draw";
+  const processingFeeLamports = card ? cardProcessingFeeLamports(ticket.facePaidLamports + event.protocolFeeLamports) : 0;
+  if (!card || bearer === "artist" || processingFeeLamports <= 0) {
+    return { amountLamports: policyLamports, processingFeeLamports };
+  }
+  return { amountLamports: Math.max(0, policyLamports - processingFeeLamports), processingFeeLamports };
 }
 
 export function refundPolicyText(event: EventRecord): string {
   const full = new Date(event.fullRefundUntil).toLocaleString();
   const partial = new Date(event.partialRefundUntil).toLocaleString();
   const pct = Math.round(event.partialRefundBps / 100);
-  const fees = event.feeBearer === "buyer"
-    ? "The buyer absorbs card processing fees."
-    : "The artist absorbs card processing fees.";
-  return `Full refund until ${full}. ${pct}% back until ${partial}. After that, no refunds: resale or transfer instead. ${fees}`;
+  const voluntary = event.feeBearer === "buyer"
+    ? "On a voluntary return the fan covers the card processing fee."
+    : "On a voluntary return the artist covers the card processing fee.";
+  const cancelled = event.cancelFeeBearer === "buyer"
+    ? "If the show is cancelled, the fan covers the processing fee."
+    : "If the show is cancelled, the fan gets a full refund and the artist covers the processing fee.";
+  return `Full refund until ${full}. ${pct}% back until ${partial}. After that, no refunds: resale or transfer instead. ${voluntary} ${cancelled}`;
 }
 
 export function refundQuote(event: EventRecord, ticket: TicketRecord, now = Date.now()): RefundQuote {
-  if (ticket.status === "void" || ticket.refundStatus === "paid" || ticket.refundStatus === "partial") {
-    return { eligible: false, bps: 0, amountLamports: 0, reason: "This ticket was already returned." };
-  }
-  if (event.cancelled) {
-    return {
-      eligible: true,
-      bps: 10_000,
-      amountLamports: ticket.facePaidLamports + event.protocolFeeLamports,
-      reason: "The show was cancelled. Full refund.",
-    };
-  }
-  if (ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched") {
-    return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns stop once the ticket is inside or out on a pass." };
-  }
-  if (now >= event.endsAt) {
-    return { eligible: false, bps: 0, amountLamports: 0, reason: "Returns close when the show ends." };
-  }
-  if (now <= event.fullRefundUntil) {
-    return {
-      eligible: true,
-      bps: 10_000,
-      amountLamports: ticket.facePaidLamports + event.protocolFeeLamports,
-      reason: "Full refund.",
-    };
-  }
-  if (now <= event.partialRefundUntil) {
-    const face = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10_000);
-    return {
-      eligible: true,
-      bps: event.partialRefundBps,
-      amountLamports: face,
-      reason: `Partial refund, ${Math.round(event.partialRefundBps / 100)}%.`,
-    };
-  }
-  return {
+  const closed = (reason: string): RefundQuote => ({
     eligible: false,
     bps: 0,
     amountLamports: 0,
-    reason: "No refunds now. Resale or transfer instead, if the artist allows it.",
-  };
+    policyLamports: 0,
+    processingFeeLamports: 0,
+    feeBearer: event.feeBearer,
+    reason,
+  });
+  if (ticket.status === "void" || ticket.refundStatus === "paid" || ticket.refundStatus === "partial") {
+    return closed("This ticket was already returned.");
+  }
+  if (event.cancelled) {
+    const policyLamports = ticket.facePaidLamports + event.protocolFeeLamports;
+    const applied = applyCardFee(event, ticket, policyLamports, event.cancelFeeBearer);
+    const reason = event.cancelFeeBearer === "buyer"
+      ? "The show was cancelled. The refund is the ticket price minus the processing fee."
+      : "The show was cancelled. Full refund.";
+    return { eligible: true, bps: 10_000, policyLamports, feeBearer: event.cancelFeeBearer, reason, ...applied };
+  }
+  if (ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched") {
+    return closed("Returns stop once the ticket is inside or out on a pass.");
+  }
+  if (now >= event.endsAt) {
+    return closed("Returns close when the show ends.");
+  }
+  if (now <= event.fullRefundUntil) {
+    const policyLamports = ticket.facePaidLamports + event.protocolFeeLamports;
+    const applied = applyCardFee(event, ticket, policyLamports, event.feeBearer);
+    return { eligible: true, bps: 10_000, policyLamports, feeBearer: event.feeBearer, reason: "Full refund.", ...applied };
+  }
+  if (now <= event.partialRefundUntil) {
+    const policyLamports = Math.floor((ticket.facePaidLamports * event.partialRefundBps) / 10_000);
+    const applied = applyCardFee(event, ticket, policyLamports, event.feeBearer);
+    return {
+      eligible: true,
+      bps: event.partialRefundBps,
+      policyLamports,
+      feeBearer: event.feeBearer,
+      reason: `Partial refund, ${Math.round(event.partialRefundBps / 100)}%.`,
+      ...applied,
+    };
+  }
+  return closed("No refunds now. Resale or transfer instead, if the artist allows it.");
 }
 
 function expireWaitlistOffers(state: LedgerState, now = Date.now()) {
@@ -173,9 +218,9 @@ export function returnTicket(state: LedgerState, ticketId: string, holder: strin
   if (!event.cancelled) offerSeat(state, event.id, ticket.seatId);
 
   const feeNote = ticket.payment === "card" || ticket.payment === "draw"
-    ? event.feeBearer === "buyer"
-      ? "Card processing fees are absorbed by the buyer."
-      : "Card processing fees are absorbed by the artist."
+    ? quote.feeBearer === "buyer"
+      ? `The fan covered the ${formatUsdFromLamports(quote.processingFeeLamports)} processing fee. The refund is ${formatUsdFromLamports(quote.amountLamports)}.`
+      : "The artist covered the card processing fee."
     : "SOL returns from the event escrow to the original payer.";
   const record: RefundRecord = {
     id: uid("rfnd"),

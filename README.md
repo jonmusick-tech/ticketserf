@@ -14,7 +14,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Artist resale rules: face value, cap, royalty, transfer window, or lock.
 - Per-wallet and per-identity purchase limits.
 - Group checkout: several seats, adjacent-seat suggestions, one all-in total.
-- Refund policy on each event, return ticket, waitlist for sold-out shows, and cancellation refunds. SOL face value waits in escrow until the refund deadline.
+- Refund policy on each event, return ticket, waitlist for sold-out shows, and cancellation refunds. SOL face value waits in escrow until the refund deadline. Card sales are modeled as Stripe Connect destination charges in test mode or dry-run.
 - Send a ticket to a friend with a claim link. The friend opens an email wallet and claims it. Until then the buyer still holds it. The demo shows the link instead of sending mail.
 - Drawing mode for a hot show.
 - Soft wallet from an email. Sign-in opens immediately. A passkey is an optional button afterwards, and a dismissed or missing prompt leaves the wallet signed in. No seed phrase in the demo path.
@@ -50,7 +50,7 @@ Then open [http://127.0.0.1:5173](http://127.0.0.1:5173).
 
 `scripts/demo.sh` creates gitignored keypairs if they are missing, starts a local validator when one is not already running, starts the API on port 8787, and starts the site on port 5173.
 
-Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit that file. The server ignores a Stripe key that does not start with `sk_test_`.
+Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit that file. The server ignores a Stripe key that does not start with `sk_test_`. A Connect destination charge also needs `STRIPE_CONNECTED_ACCOUNT`. Without both, card checkout is a dry-run.
 
 ## Screenshots
 
