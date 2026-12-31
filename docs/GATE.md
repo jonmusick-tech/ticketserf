@@ -12,7 +12,7 @@ ticketserf.gate.v2 | ticket id | event id | owner | time window
 
 The current holder wallet signs that string. The QR carries the payload and the signature. The scanner accepts the current window and the previous one, so a slow camera does not punish an honest fan, and rejects anything older. A screenshot, or a code forwarded after the window, fails that check.
 
-On a successful scan the gate also records that signature for that window and that action. A second presentation of the same scanned code does not get the same door twice. The signature is bound to the holder named in the payload. If the ledger owner has changed, the old code fails.
+On a successful scan the gate also records that signature for that window and that action. Entry, pass-out, and re-entry are separate actions, so a holder can leave and come back inside the same window. A second presentation of the same scanned action does not get that door twice. The signature is bound to the holder named in the payload. If the ledger owner has changed, the old code fails.
 
 The scanner checks:
 

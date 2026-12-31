@@ -52,6 +52,13 @@ export default function App() {
     if (wallet) {
       setSession({ role: "fan", address: wallet.address, label: wallet.email, email: wallet.email, kind: "soft" });
     }
+    const sync = () => { refresh().catch((err) => setNotice(String(err.message || err))); };
+    window.addEventListener("focus", sync);
+    window.addEventListener("hashchange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("hashchange", sync);
+    };
   }, []);
 
   const event = state?.events.find((e) => e.id === eventId) || null;
@@ -324,6 +331,7 @@ export default function App() {
               outcome = { result: "rejected", reason: err instanceof Error ? err.message : "Rejected" };
             }
             if (outcome.result === "rejected") setNotice(outcome.reason);
+            else setNotice("");
             return outcome;
           }}
           onSync={async () => {
@@ -798,7 +806,7 @@ function GatePage(props: {
       show(false, scanned.reason || "Rejected", scanned.label || current);
       return;
     }
-    const consumed = consumeScan(payload, action);
+    const consumed = consumeScan(payload, action === "exit" ? "exit" : ticket.status === "out_on_pass" ? "reenter" : "enter");
     if (!consumed.ok) {
       show(false, consumed.reason || "Rejected", current);
       return;

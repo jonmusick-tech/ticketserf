@@ -65,7 +65,7 @@ function scanKey(p: GatePayload): string {
 }
 
 /** First successful scan of this action consumes the window's signature. A forwarded copy does not get that same door twice. */
-export function consumeScan(p: GatePayload, action: "enter" | "exit"): { ok: boolean; reason?: string } {
+export function consumeScan(p: GatePayload, action: "enter" | "exit" | "reenter"): { ok: boolean; reason?: string } {
   const key = `${scanKey(p)}|${action}`;
   let used: string[] = [];
   try {
