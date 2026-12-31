@@ -1,6 +1,6 @@
 # TicketSerf
 
-**No fee lunch.**
+**Serving fans, not fees.**
 
 TicketSerf is an open-source proof of concept for event ticketing. The software is the serf: it carries seats, rules, and door checks for fans and artists. It does not own the room, the show, or the fan.
 
@@ -16,10 +16,12 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Drawing mode for a hot show.
 - Soft wallet from an email. Sign-in opens immediately. A passkey is an optional button afterwards, and a dismissed or missing prompt leaves the wallet signed in. No seed phrase in the demo path.
 - Card dry-run or Stripe test checkout, and devnet SOL purchase against the program.
-- Rotating, wallet-signed gate codes. A punched ticket stays visible and stops working as a key.
+- Rotating, wallet-signed gate codes, shown as a high-contrast QR. The gate can scan with the phone camera. Paste stays as a fallback.
+- Admission puts the ticket inside. Transfers stay locked while the holder is inside or out on a pass, and during the door window before the show.
+- Re-entry for the same wallet, with artist rules for off, unlimited, or a maximum number of returns.
 - Venue CSV seat import, gate-staff assignment, and entry counts.
 - Deterministic ticket art generated from event data.
-- Program tests for mint, resale cap, transfer, punch, double punch, and wallet limits.
+- Program tests for mint, resale cap, transfer, admission, re-entry, and wallet limits.
 - Browser tests for fan, artist, venue, and gate.
 
 ## What is deliberately unfinished
@@ -63,9 +65,9 @@ Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit th
 
 1. Open **Shows**. Each card shows the all-in price before you pick a seat.
 2. Open **Lantern Hours**, continue with the sample email, pick `ORCH-A1`, and pay by card. Without Stripe keys the server logs a dry-run and still issues the demo ticket.
-3. Open **fan**. The ticket art is generated from the event. The gate code rotates about every 30 seconds.
-4. Open **gate**, clock in, paste the gate code, and admit the fan. Paste the same code again: the second check fails because the ticket is punched.
-5. Open **artist** to set resale rules, issue a backstage pass, and read sales.
+3. Open **fan**. The ticket art is generated from the event. The gate code is a high-contrast QR and rotates about every 30 seconds. Turn the brightness up for the door camera.
+4. Open **gate**, clock in, and scan or paste the gate code. The first scan admits the fan and the ticket goes inside. The same code again is rejected while the ticket is inside. A pass-out scan lets the same wallet come back if the show allows re-entry.
+5. Open **artist** to set resale rules, door rules, issue a backstage pass, and read sales.
 6. Open **venue** to import a CSV seat map and see admissions.
 7. Open **Marisol Venn** to enter the drawing instead of racing a buy button.
 8. Copper Kite is transfer-locked in the seed data. A transfer attempt should fail until the artist opens the window.
@@ -95,7 +97,7 @@ anchor deploy --provider.cluster devnet
 
 Then record the program id in `Anchor.toml` and this README. This proof of concept does not ship a mainnet deployment.
 
-The browser walkthrough uses the demo ledger, which mirrors the program rules. `npm run test:program` is what exercises mint, transfer, punch, and double-use on chain.
+The browser walkthrough uses the demo ledger, which mirrors the program rules. `npm run test:program` is what exercises mint, transfer, admission, re-entry, and the transfer lock on chain.
 
 ## Repository layout
 

@@ -1,4 +1,5 @@
 import type { LedgerState, TicketRecord } from "./types";
+import { hydrateLedger } from "./rules";
 import { seedState } from "./seed";
 
 const LOCAL = "ticketserf.ledger.v1";
@@ -50,7 +51,7 @@ export function loadRehearsal(): LedgerState {
   const raw = localStorage.getItem(LOCAL);
   if (raw) {
     try {
-      return JSON.parse(raw) as LedgerState;
+      return hydrateLedger(JSON.parse(raw) as LedgerState);
     } catch {
       /* reseed */
     }
@@ -70,7 +71,7 @@ export async function fetchState(): Promise<{ state: LedgerState; health: ApiHea
   }
   const health = await probeHealth();
   if (health?.ok) {
-    const state = await api<LedgerState>("/api/state");
+    const state = hydrateLedger(await api<LedgerState>("/api/state"));
     return { state, health };
   }
   return {

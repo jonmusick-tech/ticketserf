@@ -26,6 +26,16 @@ pub const STATUS_ACTIVE: u8 = 0;
 pub const STATUS_LISTED: u8 = 1;
 pub const STATUS_PUNCHED: u8 = 2;
 pub const STATUS_VOID: u8 = 3;
+pub const STATUS_IN_VENUE: u8 = 4;
+pub const STATUS_OUT_ON_PASS: u8 = 5;
+
+pub const REENTRY_OFF: u8 = 0;
+pub const REENTRY_UNLIMITED: u8 = 1;
+pub const REENTRY_CAPPED: u8 = 2;
+
+pub const DEFAULT_SHOW_SECS: i64 = 4 * 60 * 60;
+pub const DEFAULT_GRACE_SECS: i64 = 60 * 60;
+pub const DEFAULT_DOOR_LOCK_SECS: i64 = 30 * 60;
 
 #[program]
 pub mod ticketserf {
@@ -77,7 +87,34 @@ pub mod ticketserf {
         event.seats_total = args.seats_total;
         event.seats_sold = 0;
         event.cancelled = false;
+        event.ends_at = args.starts_at.saturating_add(DEFAULT_SHOW_SECS);
+        event.grace_secs = DEFAULT_GRACE_SECS;
+        event.door_lock_secs = DEFAULT_DOOR_LOCK_SECS;
+        event.reentry_mode = REENTRY_UNLIMITED;
+        event.reentry_max = 0;
+        event.reentry_cutoff = 0;
+        event.transfers_unlocked = false;
         event.bump = ctx.bumps.event;
+        Ok(())
+    }
+
+    pub fn set_gate_rules(ctx: Context<AuthEvent>, args: SetGateRulesArgs) -> Result<()> {
+        require!(args.reentry_mode <= REENTRY_CAPPED, TicketError::BadRule);
+        require!(args.grace_secs >= 0, TicketError::BadWindow);
+        require!(args.door_lock_secs >= 0, TicketError::BadWindow);
+        require!(args.ends_at > 0, TicketError::BadWindow);
+        let event = &mut ctx.accounts.event;
+        event.ends_at = args.ends_at;
+        event.grace_secs = args.grace_secs;
+        event.door_lock_secs = args.door_lock_secs;
+        event.reentry_mode = args.reentry_mode;
+        event.reentry_max = args.reentry_max;
+        event.reentry_cutoff = args.reentry_cutoff;
+        Ok(())
+    }
+
+    pub fn unlock_transfers(ctx: Context<AuthEvent>) -> Result<()> {
+        ctx.accounts.event.transfers_unlocked = true;
         Ok(())
     }
 
@@ -215,14 +252,9 @@ pub mod ticketserf {
         let event = &ctx.accounts.event;
         let ticket = &mut ctx.accounts.ticket;
         require!(!event.cancelled, TicketError::EventCancelled);
-        require!(
-            ticket.status == STATUS_ACTIVE || ticket.status == STATUS_LISTED,
-            TicketError::TicketNotTransferable
-        );
+        require_transferable(event, ticket, now)?;
         require_keys_eq!(ticket.owner, ctx.accounts.owner.key(), TicketError::Unauthorized);
         require!(event.resale_mode != RESALE_LOCKED, TicketError::TransferLocked);
-        require!(now >= event.transfer_opens_at, TicketError::TransferWindowClosed);
-        require!(now <= event.transfer_closes_at, TicketError::TransferWindowClosed);
         require!(
             ticket.kind != KIND_BACKSTAGE,
             TicketError::PassNotTransferable
@@ -231,6 +263,8 @@ pub mod ticketserf {
         ticket.owner = ctx.accounts.new_owner.key();
         ticket.status = STATUS_ACTIVE;
         ticket.list_price_lamports = 0;
+        ticket.entered_by = Pubkey::default();
+        ticket.reentry_count = 0;
         Ok(())
     }
 
@@ -241,9 +275,8 @@ pub mod ticketserf {
         require!(!event.cancelled, TicketError::EventCancelled);
         require_keys_eq!(ticket.owner, ctx.accounts.owner.key(), TicketError::Unauthorized);
         require!(ticket.status == STATUS_ACTIVE, TicketError::TicketNotTransferable);
+        require_transfer_open(event, ticket, now)?;
         require!(event.resale_mode != RESALE_LOCKED, TicketError::TransferLocked);
-        require!(now >= event.transfer_opens_at, TicketError::TransferWindowClosed);
-        require!(now <= event.transfer_closes_at, TicketError::TransferWindowClosed);
         require!(ticket.kind != KIND_BACKSTAGE, TicketError::PassNotTransferable);
         require!(price_lamports > 0, TicketError::BadPrice);
 
@@ -269,10 +302,9 @@ pub mod ticketserf {
         let event = &ctx.accounts.event;
         require!(!event.cancelled, TicketError::EventCancelled);
         require!(event.resale_mode != RESALE_LOCKED, TicketError::TransferLocked);
-        require!(now >= event.transfer_opens_at, TicketError::TransferWindowClosed);
-        require!(now <= event.transfer_closes_at, TicketError::TransferWindowClosed);
 
         let ticket = &mut ctx.accounts.ticket;
+        require_transfer_open(event, ticket, now)?;
         require!(ticket.status == STATUS_LISTED, TicketError::NotListed);
         require_keys_eq!(ticket.owner, ctx.accounts.seller.key(), TicketError::Unauthorized);
         require!(
@@ -323,37 +355,69 @@ pub mod ticketserf {
         Ok(())
     }
 
-    /// Punch once. A second punch fails because the ticket account is already
-    /// marked. Concurrent punches serialize on that account; the loser sees
-    /// `AlreadyPunched`.
+    /// First admission. The ticket becomes IN_VENUE. A second entry while
+    /// inside fails. Concurrent admits serialize on the ticket account.
     pub fn punch(ctx: Context<Punch>) -> Result<()> {
-        require!(ctx.accounts.gate.active, TicketError::GateInactive);
-        require_keys_eq!(
-            ctx.accounts.gate.event,
-            ctx.accounts.event.key(),
-            TicketError::Unauthorized
-        );
-        require_keys_eq!(
-            ctx.accounts.gate.staff,
-            ctx.accounts.staff.key(),
-            TicketError::Unauthorized
-        );
-
+        require_gate(&ctx.accounts.gate, &ctx.accounts.event, &ctx.accounts.staff)?;
         let event = &ctx.accounts.event;
         require!(!event.cancelled, TicketError::EventCancelled);
 
         let ticket = &mut ctx.accounts.ticket;
         require_keys_eq!(ticket.event, event.key(), TicketError::WrongEvent);
+        require!(ticket.status != STATUS_IN_VENUE, TicketError::AlreadyInside);
         require!(
             ticket.status == STATUS_ACTIVE || ticket.status == STATUS_LISTED,
             TicketError::AlreadyPunched
         );
 
         let now = Clock::get()?.unix_timestamp;
-        ticket.status = STATUS_PUNCHED;
+        ticket.status = STATUS_IN_VENUE;
         ticket.punched_at = now;
         ticket.punch_gate = ctx.accounts.staff.key();
+        ticket.entered_by = ticket.owner;
         ticket.list_price_lamports = 0;
+        Ok(())
+    }
+
+    /// Exit scan. Inside becomes out on a pass. Transfers stay locked.
+    pub fn pass_out(ctx: Context<Punch>) -> Result<()> {
+        require_gate(&ctx.accounts.gate, &ctx.accounts.event, &ctx.accounts.staff)?;
+        require!(!ctx.accounts.event.cancelled, TicketError::EventCancelled);
+        let ticket = &mut ctx.accounts.ticket;
+        require_keys_eq!(ticket.event, ctx.accounts.event.key(), TicketError::WrongEvent);
+        require!(ticket.status == STATUS_IN_VENUE, TicketError::NotInside);
+        ticket.status = STATUS_OUT_ON_PASS;
+        ticket.punch_gate = ctx.accounts.staff.key();
+        Ok(())
+    }
+
+    /// Re-entry for the wallet that first walked in. A different holder fails
+    /// even if someone tries to present the ticket.
+    pub fn reenter(ctx: Context<Punch>, presented_owner: Pubkey) -> Result<()> {
+        require_gate(&ctx.accounts.gate, &ctx.accounts.event, &ctx.accounts.staff)?;
+        let event = &ctx.accounts.event;
+        require!(!event.cancelled, TicketError::EventCancelled);
+        let now = Clock::get()?.unix_timestamp;
+        require!(event.reentry_mode != REENTRY_OFF, TicketError::ReentryClosed);
+        if event.reentry_cutoff != 0 {
+            require!(now <= event.reentry_cutoff, TicketError::ReentryClosed);
+        }
+
+        let ticket = &mut ctx.accounts.ticket;
+        require_keys_eq!(ticket.event, event.key(), TicketError::WrongEvent);
+        require!(ticket.status != STATUS_IN_VENUE, TicketError::AlreadyInside);
+        require!(ticket.status == STATUS_OUT_ON_PASS, TicketError::NotOnPass);
+        require_keys_eq!(ticket.owner, presented_owner, TicketError::WrongHolder);
+        require_keys_eq!(ticket.entered_by, presented_owner, TicketError::WrongHolder);
+        if event.reentry_mode == REENTRY_CAPPED {
+            require!(ticket.reentry_count < event.reentry_max, TicketError::ReentryLimit);
+        }
+        ticket.reentry_count = ticket
+            .reentry_count
+            .checked_add(1)
+            .ok_or(TicketError::MathOverflow)?;
+        ticket.status = STATUS_IN_VENUE;
+        ticket.punch_gate = ctx.accounts.staff.key();
         Ok(())
     }
 
@@ -368,7 +432,12 @@ pub mod ticketserf {
         require!(ctx.accounts.event.cancelled, TicketError::EventNotCancelled);
         let ticket = &mut ctx.accounts.ticket;
         require!(ticket.status != STATUS_VOID, TicketError::AlreadyRefunded);
-        require!(ticket.status != STATUS_PUNCHED, TicketError::AlreadyPunched);
+        require!(
+            ticket.status != STATUS_PUNCHED
+                && ticket.status != STATUS_IN_VENUE
+                && ticket.status != STATUS_OUT_ON_PASS,
+            TicketError::AlreadyPunched
+        );
         require_keys_eq!(ticket.owner, ctx.accounts.owner.key(), TicketError::Unauthorized);
 
         let refund = ticket.face_paid_lamports;
@@ -389,6 +458,47 @@ pub mod ticketserf {
         ticket.list_price_lamports = 0;
         Ok(())
     }
+}
+
+fn event_over(event: &Event, now: i64) -> bool {
+    now >= event.ends_at.saturating_add(event.grace_secs)
+}
+
+fn require_transfer_open(event: &Event, ticket: &Ticket, now: i64) -> Result<()> {
+    if event.transfers_unlocked || event_over(event, now) {
+        return Ok(());
+    }
+    require!(
+        ticket.status != STATUS_IN_VENUE && ticket.status != STATUS_OUT_ON_PASS,
+        TicketError::InsideVenue
+    );
+    if event.door_lock_secs > 0 {
+        require!(
+            now < event.doors_at.saturating_sub(event.door_lock_secs),
+            TicketError::DoorLock
+        );
+    }
+    require!(now >= event.transfer_opens_at, TicketError::TransferWindowClosed);
+    require!(now <= event.transfer_closes_at, TicketError::TransferWindowClosed);
+    Ok(())
+}
+
+fn require_transferable(event: &Event, ticket: &Ticket, now: i64) -> Result<()> {
+    let released = event.transfers_unlocked || event_over(event, now);
+    let held_inside = ticket.status == STATUS_IN_VENUE || ticket.status == STATUS_OUT_ON_PASS;
+    if held_inside && !released {
+        return err!(TicketError::InsideVenue);
+    }
+    let open_status = ticket.status == STATUS_ACTIVE || ticket.status == STATUS_LISTED;
+    require!(open_status || (released && held_inside), TicketError::TicketNotTransferable);
+    require_transfer_open(event, ticket, now)
+}
+
+fn require_gate(gate: &GateStaff, event: &Account<Event>, staff: &Signer) -> Result<()> {
+    require!(gate.active, TicketError::GateInactive);
+    require_keys_eq!(gate.event, event.key(), TicketError::Unauthorized);
+    require_keys_eq!(gate.staff, staff.key(), TicketError::Unauthorized);
+    Ok(())
 }
 
 fn resale_cap(event: &Event, face: u64) -> Result<u64> {
@@ -482,8 +592,20 @@ fn mint_inner(
     ticket.identity_hash = args.identity_hash;
     ticket.punched_at = 0;
     ticket.punch_gate = Pubkey::default();
+    ticket.entered_by = Pubkey::default();
+    ticket.reentry_count = 0;
     ticket.bump = ticket_bump;
     Ok(())
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone)]
+pub struct SetGateRulesArgs {
+    pub ends_at: i64,
+    pub grace_secs: i64,
+    pub door_lock_secs: i64,
+    pub reentry_mode: u8,
+    pub reentry_max: u8,
+    pub reentry_cutoff: i64,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -563,6 +685,13 @@ pub struct Event {
     pub seats_total: u32,
     pub seats_sold: u32,
     pub cancelled: bool,
+    pub ends_at: i64,
+    pub grace_secs: i64,
+    pub door_lock_secs: i64,
+    pub reentry_mode: u8,
+    pub reentry_max: u8,
+    pub reentry_cutoff: i64,
+    pub transfers_unlocked: bool,
     pub bump: u8,
 }
 
@@ -581,6 +710,8 @@ pub struct Ticket {
     pub identity_hash: [u8; 32],
     pub punched_at: i64,
     pub punch_gate: Pubkey,
+    pub entered_by: Pubkey,
+    pub reentry_count: u8,
     pub bump: u8,
 }
 
@@ -923,6 +1054,22 @@ pub enum TicketError {
     NotListed,
     #[msg("This ticket was already punched.")]
     AlreadyPunched,
+    #[msg("This ticket is already inside. No pass-back.")]
+    AlreadyInside,
+    #[msg("This ticket is inside or out on a pass. It cannot move yet.")]
+    InsideVenue,
+    #[msg("Transfers are closed for the door window.")]
+    DoorLock,
+    #[msg("This ticket is not inside.")]
+    NotInside,
+    #[msg("This ticket is not out on a pass.")]
+    NotOnPass,
+    #[msg("Re-entry is closed.")]
+    ReentryClosed,
+    #[msg("This ticket has used its re-entries.")]
+    ReentryLimit,
+    #[msg("Re-entry is only for the wallet that walked in.")]
+    WrongHolder,
     #[msg("This gate wallet is not on the door list.")]
     GateInactive,
     #[msg("That ticket is for a different room.")]

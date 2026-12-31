@@ -99,6 +99,13 @@ function event(id, artistId, artistName, venueId, venueName, title, startsAt, do
     royaltyBps: royalty,
     transferOpensAt: resaleMode === "locked" ? now + 48 * 3600_000 : now - 3600_000,
     transferClosesAt: doorsAt,
+    endsAt: startsAt + 3 * 3600_000,
+    graceMs: 3600_000,
+    doorLockMs: 30 * 60_000,
+    reentryMode: "unlimited",
+    reentryMax: 2,
+    reentryCutoff: 0,
+    transfersUnlocked: false,
     saleMode,
     cancelled: false,
     seats,
@@ -109,6 +116,24 @@ function event(id, artistId, artistName, venueId, venueName, title, startsAt, do
   };
 }
 
+function hydrate(state) {
+  for (const event of state.events) {
+    event.endsAt ??= event.startsAt + 3 * 3600_000;
+    event.graceMs ??= 3600_000;
+    event.doorLockMs ??= 30 * 60_000;
+    event.reentryMode ??= "unlimited";
+    event.reentryMax ??= 2;
+    event.reentryCutoff ??= 0;
+    event.transfersUnlocked ??= false;
+  }
+  for (const ticket of state.tickets) {
+    if (ticket.status === "punched") ticket.status = "in_venue";
+    ticket.reentryCount ??= 0;
+    ticket.enteredBy ??= ticket.status === "in_venue" || ticket.status === "out_on_pass" ? ticket.owner : null;
+  }
+  return state;
+}
+
 function loadLedger() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (!fs.existsSync(LEDGER_PATH)) {
@@ -116,7 +141,23 @@ function loadLedger() {
     fs.writeFileSync(LEDGER_PATH, JSON.stringify(seeded, null, 2));
     return seeded;
   }
-  return JSON.parse(fs.readFileSync(LEDGER_PATH, "utf8"));
+  return hydrate(JSON.parse(fs.readFileSync(LEDGER_PATH, "utf8")));
+}
+
+function transferBlock(event, ticket, now = Date.now()) {
+  if (ticket.kind === "backstage") return "Backstage passes stay put.";
+  if (event.resaleMode === "locked") return "The artist locked transfers.";
+  if (ticket.status === "void") return "This ticket cannot move.";
+  const released = event.transfersUnlocked || now >= event.endsAt + event.graceMs;
+  if (!released) {
+    if (ticket.status === "in_venue" || ticket.status === "out_on_pass") return "This ticket is inside or out on a pass. It cannot move yet.";
+    if (ticket.status !== "active" && ticket.status !== "listed") return "This ticket cannot move.";
+    if (event.doorLockMs > 0 && now >= event.doorsAt - event.doorLockMs) return "Transfers are closed for the door window.";
+    if (now < event.transferOpensAt || now > event.transferClosesAt) return "Transfers are outside the window.";
+  } else if (!["active", "listed", "in_venue", "out_on_pass"].includes(ticket.status)) {
+    return "This ticket cannot move.";
+  }
+  return null;
 }
 
 function saveLedger(state) {
@@ -150,7 +191,7 @@ function rateLimit(ip) {
   }
   rec.n += 1;
   hits.set(ip, rec);
-  return rec.n <= 60;
+  return rec.n <= 240;
 }
 
 async function readBody(req) {
@@ -227,6 +268,8 @@ function buySeat(state, body) {
     identityHash: hash,
     punchedAt: null,
     punchGate: null,
+    enteredBy: null,
+    reentryCount: 0,
     mintedAt: Date.now(),
     payment: body.payment || "card",
   };
@@ -314,13 +357,14 @@ const server = http.createServer(async (req, res) => {
       const event = ledger.events.find((e) => e.id === ticket.eventId);
       const now = Date.now();
       if (ticket.owner !== body.owner) throw new Error("You do not hold this ticket.");
-      if (ticket.kind === "backstage") throw new Error("Backstage passes stay put.");
-      if (event.resaleMode === "locked") throw new Error("The artist locked transfers.");
-      if (now < event.transferOpensAt || now > event.transferClosesAt) throw new Error("Transfers are outside the window.");
+      const blocked = transferBlock(event, ticket, now);
+      if (blocked) throw new Error(blocked);
       ticket.owner = body.newOwner;
       ticket.ownerLabel = body.newLabel || body.newOwner;
       ticket.status = "active";
       ticket.listPriceLamports = 0;
+      ticket.enteredBy = null;
+      ticket.reentryCount = 0;
       saveLedger(ledger);
       return send(res, 200, { state: ledger });
     }
@@ -332,6 +376,9 @@ const server = http.createServer(async (req, res) => {
       if (!ticket) throw new Error("No such ticket.");
       const event = ledger.events.find((e) => e.id === ticket.eventId);
       if (ticket.owner !== body.owner) throw new Error("You do not hold this ticket.");
+      if (ticket.status !== "active") throw new Error("Only an active ticket can be listed.");
+      const blocked = transferBlock(event, ticket);
+      if (blocked) throw new Error(blocked);
       if (Number(body.price) > resaleCap(event, ticket.facePaidLamports)) throw new Error("That price is above the artist's cap.");
       ticket.status = "listed";
       ticket.listPriceLamports = Number(body.price);
@@ -348,18 +395,49 @@ const server = http.createServer(async (req, res) => {
       if (!event.gateStaff.includes(body.gate) && body.gate !== "gate-demo") {
         return send(res, 403, { error: "This gate is not on the door list." });
       }
-      if (ticket.status === "punched") {
-        ledger.punches.push({ ticketId: ticket.id, eventId: event.id, gate: body.gate, at: Date.now(), synced: true, result: "rejected", reason: "Already punched." });
-        saveLedger(ledger);
-        return send(res, 409, { error: "Already punched. The bounce-back ticket only works once.", state: ledger });
+      if (body.owner && ticket.owner !== body.owner) {
+        return send(res, 409, { error: "Holder does not match the ledger.", state: ledger });
       }
-      if (ticket.status === "void") return send(res, 400, { error: "This ticket was refunded." });
-      ticket.status = "punched";
+      if (ticket.status === "void") return send(res, 400, { error: "This ticket was refunded.", state: ledger });
+      const action = body.action === "exit" ? "exit" : "enter";
+      if (action === "exit") {
+        if (ticket.status !== "in_venue") return send(res, 409, { error: "Only a ticket that is inside can take a pass-out.", state: ledger });
+        ticket.status = "out_on_pass";
+        ticket.punchGate = body.gate;
+        ledger.punches.push({ ticketId: ticket.id, eventId: event.id, gate: body.gate, at: Date.now(), synced: true, result: "admitted", reason: "Out on pass" });
+        saveLedger(ledger);
+        return send(res, 200, { state: ledger, result: "admitted", reason: "Out on pass." });
+      }
+      if (ticket.status === "in_venue") {
+        ledger.punches.push({ ticketId: ticket.id, eventId: event.id, gate: body.gate, at: Date.now(), synced: true, result: "rejected", reason: "Already inside." });
+        saveLedger(ledger);
+        return send(res, 409, { error: "Already inside. No pass-back.", state: ledger });
+      }
+      if (ticket.status === "out_on_pass") {
+        if (ticket.enteredBy !== ticket.owner) return send(res, 409, { error: "Re-entry is only for the wallet that walked in.", state: ledger });
+        if (event.reentryMode === "off") return send(res, 409, { error: "Re-entry is closed.", state: ledger });
+        if (event.reentryCutoff && Date.now() > event.reentryCutoff) return send(res, 409, { error: "Re-entry closed at the cutoff.", state: ledger });
+        if (event.reentryMode === "capped" && ticket.reentryCount >= event.reentryMax) {
+          return send(res, 409, { error: "This ticket has used its re-entries.", state: ledger });
+        }
+        ticket.reentryCount += 1;
+        ticket.status = "in_venue";
+        ticket.punchGate = body.gate;
+        ledger.punches.push({ ticketId: ticket.id, eventId: event.id, gate: body.gate, at: Date.now(), synced: true, result: "admitted", reason: "Re-entered" });
+        saveLedger(ledger);
+        return send(res, 200, { state: ledger, result: "admitted", reason: "Re-entered. Welcome back." });
+      }
+      if (ticket.status !== "active" && ticket.status !== "listed") {
+        return send(res, 409, { error: "This ticket cannot enter.", state: ledger });
+      }
+      ticket.status = "in_venue";
       ticket.punchedAt = Date.now();
       ticket.punchGate = body.gate;
+      ticket.enteredBy = ticket.owner;
+      ticket.listPriceLamports = 0;
       ledger.punches.push({ ticketId: ticket.id, eventId: event.id, gate: body.gate, at: Date.now(), synced: true, result: "admitted" });
       saveLedger(ledger);
-      return send(res, 200, { state: ledger, result: "admitted" });
+      return send(res, 200, { state: ledger, result: "admitted", reason: "Admitted. Welcome in." });
     }
 
     if (req.method === "POST" && url.pathname === "/api/events") {

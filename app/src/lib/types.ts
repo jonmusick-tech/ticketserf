@@ -3,7 +3,9 @@ export type Role = "fan" | "artist" | "venue" | "gate";
 export type ResaleMode = "open" | "cap" | "face" | "locked";
 export type SaleMode = "open" | "draw";
 export type TicketKind = "seat" | "ga" | "backstage" | "upgrade";
-export type TicketStatus = "active" | "listed" | "punched" | "void";
+export type TicketStatus = "active" | "listed" | "punched" | "void" | "in_venue" | "out_on_pass";
+export type ReentryMode = "off" | "unlimited" | "capped";
+export type GateLabel = "Never entered" | "Inside" | "Out on pass" | "Done";
 
 export interface Seat {
   id: string;
@@ -41,6 +43,13 @@ export interface EventRecord {
   royaltyBps: number;
   transferOpensAt: number;
   transferClosesAt: number;
+  endsAt: number;
+  graceMs: number;
+  doorLockMs: number;
+  reentryMode: ReentryMode;
+  reentryMax: number;
+  reentryCutoff: number;
+  transfersUnlocked: boolean;
   saleMode: SaleMode;
   cancelled: boolean;
   seats: Seat[];
@@ -64,6 +73,8 @@ export interface TicketRecord {
   identityHash: string;
   punchedAt: number | null;
   punchGate: string | null;
+  enteredBy: string | null;
+  reentryCount: number;
   mintedAt: number;
   payment: "sol" | "card" | "comp" | "draw";
 }

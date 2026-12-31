@@ -807,11 +807,67 @@
       ]
     },
     {
+      "name": "pass_out",
+      "docs": [
+        "Exit scan. Inside becomes out on a pass. Transfers stay locked."
+      ],
+      "discriminator": [
+        124,
+        40,
+        240,
+        35,
+        122,
+        23,
+        244,
+        176
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "gate",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "staff"
+              }
+            ]
+          }
+        },
+        {
+          "name": "staff",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "punch",
       "docs": [
-        "Punch once. A second punch fails because the ticket account is already",
-        "marked. Concurrent punches serialize on that account; the loser sees",
-        "`AlreadyPunched`."
+        "First admission. The ticket becomes IN_VENUE. A second entry while",
+        "inside fails. Concurrent admits serialize on the ticket account."
       ],
       "discriminator": [
         115,
@@ -866,6 +922,69 @@
       "args": []
     },
     {
+      "name": "reenter",
+      "docs": [
+        "Re-entry for the wallet that first walked in. A different holder fails",
+        "even if someone tries to present the ticket."
+      ],
+      "discriminator": [
+        146,
+        155,
+        128,
+        89,
+        62,
+        154,
+        196,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "gate",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "staff"
+              }
+            ]
+          }
+        },
+        {
+          "name": "staff",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "presented_owner",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "refund_ticket",
       "docs": [
         "Voids the ticket. Lamport refunds are paid by the payout wallet, which",
@@ -911,6 +1030,42 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "set_gate_rules",
+      "discriminator": [
+        115,
+        101,
+        215,
+        25,
+        255,
+        238,
+        98,
+        105
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "SetGateRulesArgs"
+            }
+          }
+        }
+      ]
     },
     {
       "name": "set_rules",
@@ -977,6 +1132,33 @@
         },
         {
           "name": "new_owner"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "unlock_transfers",
+      "discriminator": [
+        187,
+        193,
+        169,
+        114,
+        75,
+        232,
+        16,
+        74
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "event"
+          ]
         }
       ],
       "args": []
@@ -1175,36 +1357,76 @@
     },
     {
       "code": 6022,
+      "name": "AlreadyInside",
+      "msg": "This ticket is already inside. No pass-back."
+    },
+    {
+      "code": 6023,
+      "name": "InsideVenue",
+      "msg": "This ticket is inside or out on a pass. It cannot move yet."
+    },
+    {
+      "code": 6024,
+      "name": "DoorLock",
+      "msg": "Transfers are closed for the door window."
+    },
+    {
+      "code": 6025,
+      "name": "NotInside",
+      "msg": "This ticket is not inside."
+    },
+    {
+      "code": 6026,
+      "name": "NotOnPass",
+      "msg": "This ticket is not out on a pass."
+    },
+    {
+      "code": 6027,
+      "name": "ReentryClosed",
+      "msg": "Re-entry is closed."
+    },
+    {
+      "code": 6028,
+      "name": "ReentryLimit",
+      "msg": "This ticket has used its re-entries."
+    },
+    {
+      "code": 6029,
+      "name": "WrongHolder",
+      "msg": "Re-entry is only for the wallet that walked in."
+    },
+    {
+      "code": 6030,
       "name": "GateInactive",
       "msg": "This gate wallet is not on the door list."
     },
     {
-      "code": 6023,
+      "code": 6031,
       "name": "WrongEvent",
       "msg": "That ticket is for a different room."
     },
     {
-      "code": 6024,
+      "code": 6032,
       "name": "EventCancelled",
       "msg": "The event was cancelled."
     },
     {
-      "code": 6025,
+      "code": 6033,
       "name": "EventNotCancelled",
       "msg": "Refunds wait until the event is cancelled."
     },
     {
-      "code": 6026,
+      "code": 6034,
       "name": "AlreadyRefunded",
       "msg": "This ticket was already refunded."
     },
     {
-      "code": 6027,
+      "code": 6035,
       "name": "PayoutUnderfunded",
       "msg": "The payout wallet cannot cover the refund."
     },
     {
-      "code": 6028,
+      "code": 6036,
       "name": "MathOverflow",
       "msg": "The numbers overflowed. Even serfs have limits."
     }
@@ -1433,6 +1655,34 @@
             "type": "bool"
           },
           {
+            "name": "ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "grace_secs",
+            "type": "i64"
+          },
+          {
+            "name": "door_lock_secs",
+            "type": "i64"
+          },
+          {
+            "name": "reentry_mode",
+            "type": "u8"
+          },
+          {
+            "name": "reentry_max",
+            "type": "u8"
+          },
+          {
+            "name": "reentry_cutoff",
+            "type": "i64"
+          },
+          {
+            "name": "transfers_unlocked",
+            "type": "bool"
+          },
+          {
             "name": "bump",
             "type": "u8"
           }
@@ -1492,6 +1742,38 @@
           {
             "name": "face_paid_lamports",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SetGateRulesArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "grace_secs",
+            "type": "i64"
+          },
+          {
+            "name": "door_lock_secs",
+            "type": "i64"
+          },
+          {
+            "name": "reentry_mode",
+            "type": "u8"
+          },
+          {
+            "name": "reentry_max",
+            "type": "u8"
+          },
+          {
+            "name": "reentry_cutoff",
+            "type": "i64"
           }
         ]
       }
@@ -1618,6 +1900,14 @@
           {
             "name": "punch_gate",
             "type": "pubkey"
+          },
+          {
+            "name": "entered_by",
+            "type": "pubkey"
+          },
+          {
+            "name": "reentry_count",
+            "type": "u8"
           },
           {
             "name": "bump",

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ticketDataUri } from "./lib/art";
 import { DEMO_ONLY, fetchState, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
-import { buildGatePayload, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
-import { buySeat, listTicket, punchTicket, transferTicket } from "./lib/rules";
+import { buildGatePayload, consumeScan, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
+import { buySeat, gateLabel, listTicket, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
 import type { EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
 import { addPasskey, clearSoftWallet, ensureSoftWallet, getSoftWallet } from "./lib/wallet";
@@ -125,7 +126,7 @@ export default function App() {
           <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />
           <div>
             <strong>TicketSerf</strong>
-            <span>No fee lunch. We work here. We do not own the room.</span>
+            <span>Serving fans, not fees. We work here. We do not own the room.</span>
           </div>
         </a>
         <nav className="nav" aria-label="Roles">
@@ -273,6 +274,13 @@ export default function App() {
               return s;
             });
           }}
+          onRules={async (id, patch) => {
+            await mutate("/api/events/rules", { id, patch }, (s) => {
+              const ev = s.events.find((e) => e.id === id);
+              if (ev) Object.assign(ev, patch);
+              return s;
+            });
+          }}
         />
       )}
       {view === "gate" && (
@@ -280,37 +288,37 @@ export default function App() {
           state={state}
           session={session}
           onLogin={() => login("gate")}
-          onPunch={async (ticketId, eventId) => {
+          onScan={async (ticketId, eventId, action, owner) => {
             const gate = session?.address || "gate-demo";
             if (!navigator.onLine) {
               const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]");
-              queued.push({ ticketId, eventId, gate, at: Date.now() });
+              queued.push({ ticketId, eventId, gate, action, owner, at: Date.now() });
               localStorage.setItem(OFFLINE_PUNCHES, JSON.stringify(queued));
-              const local = punchTicket(structuredClone(state), ticketId, eventId, gate);
+              const local = scanTicket(structuredClone(state), ticketId, eventId, gate, action, owner);
               saveRehearsal(local.state);
               setState(local.state);
-              setNotice(local.result === "admitted" ? "Admitted offline. The serf will sync when the radio returns." : local.reason || "Rejected");
+              setNotice(local.result === "admitted" ? `${local.reason || "Admitted"} Offline. The serf will sync when the radio returns.` : local.reason || "Rejected");
               return local;
             }
-            let outcome: { result: "admitted" | "rejected"; reason: string } = { result: "rejected", reason: "" };
+            let outcome: { result: "admitted" | "rejected"; reason: string; label?: string } = { result: "rejected", reason: "" };
             try {
               if (health && health.mode !== "rehearsal") {
                 const res = await fetch("/api/punch", {
                   method: "POST",
                   headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ ticketId, eventId, gate }),
+                  body: JSON.stringify({ ticketId, eventId, gate, action, owner }),
                 });
                 const body = await res.json();
                 if (body.state) setState(body.state);
                 outcome = res.ok
-                  ? { result: "admitted", reason: "" }
+                  ? { result: "admitted", reason: body.reason || "Admitted. Welcome in." }
                   : { result: "rejected", reason: body.error || "Rejected" };
               } else {
                 const current = structuredClone(state);
-                const r = punchTicket(current, ticketId, eventId, gate);
+                const r = scanTicket(current, ticketId, eventId, gate, action, owner);
                 saveRehearsal(r.state);
                 setState(r.state);
-                outcome = { result: r.result, reason: r.reason || "" };
+                outcome = { result: r.result, reason: r.reason || "", label: r.label };
               }
             } catch (err) {
               outcome = { result: "rejected", reason: err instanceof Error ? err.message : "Rejected" };
@@ -319,9 +327,9 @@ export default function App() {
             return outcome;
           }}
           onSync={async () => {
-            const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]") as { ticketId: string; eventId: string; gate: string }[];
+            const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]") as { ticketId: string; eventId: string; gate: string; action?: ScanAction; owner?: string }[];
             for (const item of queued) {
-              await mutate("/api/punch", item, (s) => punchTicket(s, item.ticketId, item.eventId, item.gate).state);
+              await mutate("/api/punch", item, (s) => scanTicket(s, item.ticketId, item.eventId, item.gate, item.action || "enter", item.owner || s.tickets.find((t) => t.id === item.ticketId)?.owner || "").state);
             }
             localStorage.removeItem(OFFLINE_PUNCHES);
             setNotice(queued.length ? `Synced ${queued.length} offline punch${queued.length === 1 ? "" : "es"}.` : "Nothing to sync. The door was quiet.");
@@ -341,10 +349,10 @@ function Home({ state, onOpen }: { state: LedgerState; onOpen: (id: string) => v
   return (
     <>
       <section className="hero">
-        <h1>Come for the show. Leave with the ticket.</h1>
+        <h1>Serving fans, not fees.</h1>
         <p>
-          TicketSerf sells seats, not surprises. The price on the card is the price at the door of checkout.
-          Resale rules belong to the artist. The punch belongs to the room. We just carry things.
+          Come for the show. Leave with the ticket. TicketSerf sells seats, not surprises.
+          Resale rules belong to the artist. The door belongs to the room. We just carry things.
         </p>
       </section>
       <div className="grid">
@@ -365,7 +373,7 @@ function Home({ state, onOpen }: { state: LedgerState; onOpen: (id: string) => v
             <h2>{event.title}</h2>
             <p className="muted">{event.venueName} · {event.saleMode === "draw" ? "drawing" : "open sale"} · {event.resaleMode} resale</p>
             <p className="price">{formatUsdFromLamports(allIn(event.facePriceLamports, event.protocolFeeLamports))} all-in</p>
-            <p className="muted">{formatSol(event.facePriceLamports)} face + {formatSol(event.protocolFeeLamports)} dust fee</p>
+            <p className="muted">The price is the price. {formatSol(event.facePriceLamports)} face + {formatSol(event.protocolFeeLamports)} dust fee</p>
             <button className="btn primary" onClick={() => onOpen(event.id)}>See seats</button>
           </article>
         ))}
@@ -391,6 +399,7 @@ function EventPage(props: {
       <h1>{event.title}</h1>
       <p className="muted">{event.artistName} at {event.venueName}. Limit {event.maxPerWallet} per wallet, {event.maxPerIdentity} per identity.</p>
       <p className="price">{formatUsdFromLamports(allIn(event.facePriceLamports, event.protocolFeeLamports))} all-in, before anyone invents a convenience.</p>
+      <p className="muted">The price is the price.</p>
       {!props.session && (
         <div className="card stack">
           <label>Email for the soft wallet
@@ -518,21 +527,22 @@ function TicketCard({ ticket, event }: { ticket: TicketRecord; event: EventRecor
           venue: event.venueName,
           seat: ticket.seatLabel,
           dateLabel: new Date(event.startsAt).toLocaleDateString(),
-          punched: ticket.status === "punched",
+          punched: ticket.status === "in_venue" || ticket.status === "out_on_pass" || ticket.status === "punched",
         })}
       />
       <strong>{ticket.seatLabel}</strong>
-      <span className="muted">{ticket.status} · {ticket.kind}</span>
-      {ticket.status !== "punched" && ticket.status !== "void" && qr ? (
+      <span className="muted">{gateLabel(ticket, event)} · {ticket.kind}</span>
+      {ticket.status !== "void" && qr ? (
         <>
           <img className="qr" alt="Rotating gate code" src={qr} />
-          <span className="muted">Code rotates in {left}s. A screenshot is already getting old. Window {currentWindow()}.</span>
+          <span className="muted">Turn the screen brightness up. This code works offline and rotates in {left}s. A screenshot or a forwarded copy goes stale. Window {currentWindow()}.</span>
           <label>Gate code for the door serf
             <textarea readOnly rows={3} value={code} aria-label="Gate code" />
           </label>
         </>
       ) : null}
-      {ticket.status === "punched" ? <p>Punched. Keep the stub. It is a souvenir now, not a key.</p> : null}
+      {ticket.status === "in_venue" ? <p>Inside. The ticket stays with this wallet until the show ends or the desk unlocks it.</p> : null}
+      {ticket.status === "out_on_pass" ? <p>Out on a pass. Re-entry needs this same wallet. Transfers stay locked.</p> : null}
     </article>
   );
 }
@@ -565,7 +575,7 @@ function ArtistPage(props: {
       <div className="stats">
         <div className="stat"><b>{sales.length}</b><span className="muted">sales</span></div>
         <div className="stat"><b>{formatSol(payout)}</b><span className="muted">gross all-in</span></div>
-        <div className="stat"><b>{props.state.tickets.filter((t) => t.status === "punched").length}</b><span className="muted">punched</span></div>
+        <div className="stat"><b>{props.state.tickets.filter((t) => t.status === "in_venue").length}</b><span className="muted">inside</span></div>
       </div>
       <div className="card stack">
         <h2>New event</h2>
@@ -602,6 +612,7 @@ function ArtistPage(props: {
           </div>
         ))}
       </div>
+      <GateRules state={props.state} onRules={props.onRules} />
       <div className="card stack">
         <h2>Backstage pass and loyalty upgrade</h2>
         <label>Fan wallet<input value={passTo} onChange={(e) => setPassTo(e.target.value)} placeholder={props.session?.address || ""} /></label>
@@ -622,6 +633,7 @@ function VenuePage(props: {
   onLogin: () => void;
   onImport: (venue: VenueMap) => void;
   onStaff: (eventId: string, staff: string) => void;
+  onRules: (id: string, patch: Partial<EventRecord>) => void;
 }) {
   const [csv, setCsv] = useState("section,row,number,kind\nORCH,C,1,seat\nORCH,C,2,seat\nLAWN,GA,1,ga");
   const [staff, setStaff] = useState("gate-demo");
@@ -674,7 +686,58 @@ function VenuePage(props: {
         <label>Staff id<input value={staff} onChange={(e) => setStaff(e.target.value)} /></label>
         <button className="btn" onClick={() => props.onStaff(props.state.events[0].id, staff)}>Add to door list</button>
       </div>
+      <GateRules state={props.state} onRules={props.onRules} />
     </section>
+  );
+}
+
+function GateRules(props: { state: LedgerState; onRules: (id: string, patch: Partial<EventRecord>) => void }) {
+  return (
+    <div className="card stack">
+      <h2>Door rules</h2>
+      <p className="muted">Re-entry, the door lock, and the unlock after the show. The serf writes these down. It does not invent a side door.</p>
+      {props.state.events.map((event) => (
+        <div className="stack" key={event.id}>
+          <strong>{event.title}</strong>
+          <label>Re-entry
+            <select
+              value={event.reentryMode}
+              onChange={(e) => props.onRules(event.id, { reentryMode: e.target.value as EventRecord["reentryMode"] })}
+            >
+              <option value="off">Off</option>
+              <option value="unlimited">Unlimited</option>
+              <option value="capped">Max N</option>
+            </select>
+          </label>
+          <label>Max re-entries
+            <input
+              type="number"
+              min={0}
+              value={event.reentryMax}
+              onChange={(e) => props.onRules(event.id, { reentryMax: Number(e.target.value) })}
+            />
+          </label>
+          <label>Re-entry cutoff
+            <input
+              type="datetime-local"
+              value={event.reentryCutoff ? new Date(event.reentryCutoff - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ""}
+              onChange={(e) => props.onRules(event.id, { reentryCutoff: e.target.value ? new Date(e.target.value).getTime() : 0 })}
+            />
+          </label>
+          <label>Door lock, minutes before doors
+            <input
+              type="number"
+              min={0}
+              value={Math.round(event.doorLockMs / 60000)}
+              onChange={(e) => props.onRules(event.id, { doorLockMs: Number(e.target.value) * 60000 })}
+            />
+          </label>
+          <button className="btn" onClick={() => props.onRules(event.id, { transfersUnlocked: true })}>
+            {event.transfersUnlocked ? "Transfers unlocked" : "Unlock transfers"}
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -682,46 +745,141 @@ function GatePage(props: {
   state: LedgerState;
   session: Session | null;
   onLogin: () => void;
-  onPunch: (ticketId: string, eventId: string) => Promise<{ result: string; reason?: string } | void>;
+  onScan: (ticketId: string, eventId: string, action: ScanAction, owner: string) => Promise<{ result: string; reason?: string; label?: string } | void>;
   onSync: () => void;
 }) {
   const [raw, setRaw] = useState("");
   const [result, setResult] = useState("");
+  const [tone, setTone] = useState<"ok" | "bad" | "">("");
+  const [action, setAction] = useState<ScanAction>("enter");
+  const [cameraNote, setCameraNote] = useState("Camera is off. Paste stays available if the lens sulks.");
+  const [photoOptIn, setPhotoOptIn] = useState(false);
+  const [label, setLabel] = useState("");
+  const [photo, setPhoto] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const busy = useRef(false);
+  const scanRef = useRef<(text: string) => Promise<void>>(async () => {});
   const event = props.state.events[0];
-  const admitted = props.state.punches.filter((p) => p.result === "admitted").length;
+  const admitted = props.state.tickets.filter((t) => t.status === "in_venue").length;
+
+  function show(ok: boolean, text: string, nextLabel = "") {
+    setTone(ok ? "ok" : "bad");
+    setResult(text);
+    if (nextLabel) setLabel(nextLabel);
+    feedback(ok);
+  }
 
   async function scan(text: string) {
     const payload = parseGatePayload(text);
     if (!payload) {
-      setResult("That is not a TicketSerf gate code.");
+      show(false, "That is not a TicketSerf gate code.");
       return;
     }
     const check = verifyGatePayload(payload);
     if (!check.ok) {
-      setResult(check.reason || "Rejected");
+      show(false, check.reason || "Rejected");
       return;
     }
     const ticket = props.state.tickets.find((t) => t.id === payload.ticketId);
-    if (!ticket || ticket.owner !== payload.owner) {
-      setResult("Holder does not match the ledger.");
+    const ticketEvent = props.state.events.find((e) => e.id === payload.eventId);
+    if (!ticket || !ticketEvent || ticket.owner !== payload.owner) {
+      show(false, "Holder does not match the ledger.", ticket && ticketEvent ? gateLabel(ticket, ticketEvent) : "");
       return;
     }
-    const punched = await props.onPunch(payload.ticketId, payload.eventId);
-    if (punched && punched.result === "rejected") setResult(punched.reason || "Rejected");
-    else setResult("Admitted. Welcome in.");
-  }
+    const current = gateLabel(ticket, ticketEvent);
+    setLabel(current);
+    const photos = loadHolderPhotos();
+    if (action === "enter" && ticket.status === "out_on_pass" && photos[ticket.id]) setPhoto(photos[ticket.id]);
+    else if (ticket.status !== "out_on_pass") setPhoto("");
 
-  const sample = useMemo(() => props.state.tickets.find((t) => t.status === "active"), [props.state.tickets]);
+    const scanned = await props.onScan(payload.ticketId, payload.eventId, action, payload.owner);
+    if (scanned && scanned.result === "rejected") {
+      show(false, scanned.reason || "Rejected", scanned.label || current);
+      return;
+    }
+    const consumed = consumeScan(payload, action);
+    if (!consumed.ok) {
+      show(false, consumed.reason || "Rejected", current);
+      return;
+    }
+    if (action === "enter" && ticket.status === "active" && photoOptIn && videoRef.current) {
+      const shot = await captureFrame(videoRef.current);
+      if (shot) {
+        saveHolderPhoto(ticket.id, shot);
+        setPhoto(shot);
+      }
+    }
+    show(true, scanned?.reason || (action === "exit" ? "Out on pass." : "Admitted. Welcome in."), scanned?.label || "");
+  }
+  scanRef.current = scan;
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let timer = 0;
+    let stopped = false;
+    async function start() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraNote("This browser has no camera API. Paste the code.");
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        setCameraNote("Point the camera at the fan's code. BarcodeDetector is used when the browser has it; otherwise jsQR reads the frame.");
+        timer = window.setInterval(async () => {
+          if (busy.current || !videoRef.current || !canvasRef.current) return;
+          const text = await readQrFromVideo(videoRef.current, canvasRef.current);
+          if (!text) return;
+          busy.current = true;
+          setRaw(text);
+          await scanRef.current(text);
+          window.setTimeout(() => { busy.current = false; }, 1500);
+        }, 400);
+      } catch {
+        setCameraNote("Camera permission was declined. Paste the code instead.");
+      }
+    }
+    void start();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   return (
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>Gate</h1>
-      <p className="muted">Phone browser is enough. Offline punches queue and sync later. The first punch wins; the second gets a polite no.</p>
+      <p className="muted">Phone camera is the door. Paste is the fallback. A second entry while the ticket is inside gets a polite no.</p>
       {props.session?.role !== "gate" && <button className="btn primary" onClick={props.onLogin}>Clock in</button>}
       <div className="stats">
-        <div className="stat"><b>{admitted}</b><span className="muted">in</span></div>
+        <div className="stat"><b>{admitted}</b><span className="muted">inside</span></div>
         <div className="stat"><b>{props.state.tickets.filter((t) => t.eventId === event.id).length}</b><span className="muted">issued for first show</span></div>
         <div className="stat"><b>{navigator.onLine ? "online" : "offline"}</b><span className="muted">radio</span></div>
+      </div>
+      <div className="card stack">
+        <div className="row">
+          <button className={action === "enter" ? "btn primary" : "btn"} onClick={() => setAction("enter")}>Scan in</button>
+          <button className={action === "exit" ? "btn primary" : "btn"} onClick={() => setAction("exit")}>Pass-out scan</button>
+        </div>
+        <video ref={videoRef} className="scan-video" playsInline muted aria-label="Gate camera" />
+        <canvas ref={canvasRef} hidden />
+        <p className="muted">{cameraNote}</p>
+        <label>
+          <input type="checkbox" checked={photoOptIn} onChange={(e) => setPhotoOptIn(e.target.checked)} />
+          {" "}Capture a holder photo on first entry (stays on this device)
+        </label>
+        {label ? <p>Ticket state: <strong>{label}</strong></p> : null}
+        {photo ? <img className="holder-photo" alt="Holder photo from first entry" src={photo} /> : null}
+        {result ? <p className={`scan-flash ${tone}`} role="status">{result}</p> : null}
       </div>
       <div className="card stack">
         <label>Paste a gate code
@@ -731,8 +889,7 @@ function GatePage(props: {
           <button className="btn primary" onClick={() => scan(raw)}>Check code</button>
           <button className="btn" onClick={props.onSync}>Sync offline punches</button>
         </div>
-        {sample ? <p className="muted">A fan ticket must be open on the fan page for a live code. The scanner will not invent one.</p> : null}
-        {result ? <p role="status">{result}</p> : null}
+        <p className="muted">A fan ticket must be open for a live code. The scanner will not invent one.</p>
       </div>
     </section>
   );

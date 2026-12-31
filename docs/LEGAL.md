@@ -67,7 +67,8 @@ The demo stores:
 - a soft-wallet secret in the fan's browser,
 - an email used to open that wallet,
 - a SHA-256 hash of the email as an identity handle for purchase limits,
-- ticket ownership and punch records.
+- ticket ownership and gate records,
+- an optional holder photo, only if gate staff turn that capture on. In the demo the photo stays in the gate browser and is shown again at re-entry. It is not stored on chain.
 
 The email hash is not anonymous if the email is guessable. It is a limit key, not a privacy proof.
 

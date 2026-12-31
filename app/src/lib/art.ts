@@ -69,7 +69,7 @@ export function ticketSvg(opts: {
   <rect x="8" y="8" width="304" height="184" rx="10" fill="none" stroke="${ink}" stroke-width="1.5"/>
   ${circles}
   <text x="20" y="28" font-family="Georgia, serif" font-size="11" fill="${ink}" letter-spacing="2">TICKETSERF</text>
-  <text x="300" y="28" text-anchor="end" font-family="Georgia, serif" font-size="10" fill="${accent}">NO FEE LUNCH</text>
+  <text x="20" y="192" font-family="Georgia, serif" font-size="9" fill="${accent}">SERVING FANS, NOT FEES</text>
   <text x="20" y="108" font-family="Georgia, serif" font-size="18" fill="${ink}">${esc(opts.artist)}</text>
   <text x="20" y="128" font-family="ui-sans-serif, system-ui" font-size="11" fill="${ink}">${esc(opts.title)}</text>
   <text x="20" y="146" font-family="ui-sans-serif, system-ui" font-size="11" fill="${moss}">${esc(opts.venue)} · ${esc(opts.dateLabel)}</text>

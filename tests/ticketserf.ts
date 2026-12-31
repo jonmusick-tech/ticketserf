@@ -186,7 +186,7 @@ describe("ticketserf", () => {
       .rpc();
 
     const punched = await program.account.ticket.fetch(ticketPda(0));
-    assert.equal(punched.status, 2);
+    assert.equal(punched.status, 4);
 
     try {
       await program.methods
@@ -199,9 +199,160 @@ describe("ticketserf", () => {
         })
         .signers([staff])
         .rpc();
-      assert.fail("expected double punch rejection");
+      assert.fail("expected double entry rejection");
     } catch (err) {
-      assert.include(String(err), "AlreadyPunched");
+      assert.include(String(err), "AlreadyInside");
+    }
+  });
+
+  async function buySeat(owner: anchor.web3.Keypair, seat: number, label: string, id: number[]) {
+    const sig = await provider.connection.requestAirdrop(owner.publicKey, 2 * LAMPORTS_PER_SOL);
+    await provider.connection.confirmTransaction(sig);
+    await program.methods
+      .buyWithSol({
+        seatIndex: seat,
+        seatLabel: label,
+        kind: 0,
+        identityHash: id,
+        facePaidLamports: new anchor.BN(20_000_000),
+      })
+      .accounts({
+        config,
+        event,
+        buyer: owner.publicKey,
+        payout: payout.publicKey,
+        treasury: treasury.publicKey,
+        ticket: ticketPda(seat),
+        walletTally: walletTally(owner.publicKey),
+        identityTally: identityTally(id),
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([owner])
+      .rpc();
+  }
+
+  function gateAccounts(seat: number) {
+    return {
+      event,
+      ticket: ticketPda(seat),
+      gate: gatePda(),
+      staff: staff.publicKey,
+    };
+  }
+
+  it("rejects transfer while inside or out on a pass, then unlocks after the event", async () => {
+    const holder = Keypair.generate();
+    const other = Keypair.generate();
+    await buySeat(holder, 4, "ORCH-A5", Array.from({ length: 32 }, (_, i) => 40 + i));
+
+    await program.methods.punch().accounts(gateAccounts(4)).signers([staff]).rpc();
+    try {
+      await program.methods
+        .transferTicket()
+        .accounts({ event, ticket: ticketPda(4), owner: holder.publicKey, newOwner: other.publicKey })
+        .signers([holder])
+        .rpc();
+      assert.fail("expected transfer lock while inside");
+    } catch (err) {
+      assert.include(String(err), "InsideVenue");
+    }
+
+    await program.methods.passOut().accounts(gateAccounts(4)).signers([staff]).rpc();
+    const outside = await program.account.ticket.fetch(ticketPda(4));
+    assert.equal(outside.status, 5);
+    try {
+      await program.methods
+        .transferTicket()
+        .accounts({ event, ticket: ticketPda(4), owner: holder.publicKey, newOwner: other.publicKey })
+        .signers([holder])
+        .rpc();
+      assert.fail("expected transfer lock while out on a pass");
+    } catch (err) {
+      assert.include(String(err), "InsideVenue");
+    }
+
+    await program.methods.reenter(holder.publicKey).accounts(gateAccounts(4)).signers([staff]).rpc();
+    const back = await program.account.ticket.fetch(ticketPda(4));
+    assert.equal(back.status, 4);
+    assert.equal(back.reentryCount, 1);
+
+    const ended = Math.floor(Date.now() / 1000) - 30;
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(ended),
+        graceSecs: new anchor.BN(0),
+        doorLockSecs: new anchor.BN(1800),
+        reentryMode: 1,
+        reentryMax: 0,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+
+    await program.methods
+      .transferTicket()
+      .accounts({ event, ticket: ticketPda(4), owner: holder.publicKey, newOwner: other.publicKey })
+      .signers([holder])
+      .rpc();
+    const moved = await program.account.ticket.fetch(ticketPda(4));
+    assert.equal(moved.owner.toBase58(), other.publicKey.toBase58());
+    assert.equal(moved.status, 0);
+  });
+
+  it("allows re-entry for the same wallet and rejects a different wallet", async () => {
+    const holder = Keypair.generate();
+    const stranger = Keypair.generate();
+    await buySeat(holder, 5, "ORCH-A6", Array.from({ length: 32 }, (_, i) => 70 + i));
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(now + 90_000),
+        graceSecs: new anchor.BN(3600),
+        doorLockSecs: new anchor.BN(1800),
+        reentryMode: 1,
+        reentryMax: 0,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+
+    await program.methods.punch().accounts(gateAccounts(5)).signers([staff]).rpc();
+    await program.methods.passOut().accounts(gateAccounts(5)).signers([staff]).rpc();
+    try {
+      await program.methods.reenter(stranger.publicKey).accounts(gateAccounts(5)).signers([staff]).rpc();
+      assert.fail("expected different wallet to fail re-entry");
+    } catch (err) {
+      assert.include(String(err), "WrongHolder");
+    }
+    await program.methods.reenter(holder.publicKey).accounts(gateAccounts(5)).signers([staff]).rpc();
+    const ticket = await program.account.ticket.fetch(ticketPda(5));
+    assert.equal(ticket.status, 4);
+    assert.equal(ticket.enteredBy.toBase58(), holder.publicKey.toBase58());
+  });
+
+  it("enforces a maximum number of re-entries", async () => {
+    const holder = Keypair.generate();
+    await buySeat(holder, 6, "ORCH-A7", Array.from({ length: 32 }, (_, i) => 90 + i));
+    await program.methods
+      .setGateRules({
+        endsAt: new anchor.BN(now + 90_000),
+        graceSecs: new anchor.BN(3600),
+        doorLockSecs: new anchor.BN(1800),
+        reentryMode: 2,
+        reentryMax: 1,
+        reentryCutoff: new anchor.BN(0),
+      })
+      .accounts({ event, authority: provider.wallet.publicKey })
+      .rpc();
+
+    await program.methods.punch().accounts(gateAccounts(6)).signers([staff]).rpc();
+    await program.methods.passOut().accounts(gateAccounts(6)).signers([staff]).rpc();
+    await program.methods.reenter(holder.publicKey).accounts(gateAccounts(6)).signers([staff]).rpc();
+    await program.methods.passOut().accounts(gateAccounts(6)).signers([staff]).rpc();
+    try {
+      await program.methods.reenter(holder.publicKey).accounts(gateAccounts(6)).signers([staff]).rpc();
+      assert.fail("expected re-entry cap");
+    } catch (err) {
+      assert.include(String(err), "ReentryLimit");
     }
   });
 
