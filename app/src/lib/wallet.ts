@@ -69,11 +69,20 @@ export function clearSoftWallet() {
   localStorage.removeItem(STORE);
 }
 
-export async function unlockWithPasskey(email: string): Promise<boolean> {
-  if (!window.PublicKeyCredential) return false;
-  try {
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    await navigator.credentials.create({
+const PASSKEY_TIMEOUT_MS = 8_000;
+
+export type PasskeyResult = "added" | "dismissed" | "unsupported" | "timeout";
+
+/** Optional. Never call this from email sign-in. A hung prompt must not block the wallet. */
+export async function addPasskey(email: string): Promise<PasskeyResult> {
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) return "unsupported";
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  let timer = 0;
+  const timeout = new Promise<PasskeyResult>((resolve) => {
+    timer = window.setTimeout(() => resolve("timeout"), PASSKEY_TIMEOUT_MS);
+  });
+  const attempt = navigator.credentials
+    .create({
       publicKey: {
         challenge,
         rp: { name: "TicketSerf" },
@@ -82,13 +91,19 @@ export async function unlockWithPasskey(email: string): Promise<boolean> {
           name: email,
           displayName: email,
         },
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        pubKeyCredParams: [
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 },
+        ],
         authenticatorSelection: { userVerification: "preferred" },
-        timeout: 30_000,
+        timeout: PASSKEY_TIMEOUT_MS,
       },
-    });
-    return true;
-  } catch {
-    return false;
+    })
+    .then((cred) => (cred ? "added" : "dismissed") as PasskeyResult)
+    .catch(() => "dismissed" as PasskeyResult);
+  try {
+    return await Promise.race([attempt, timeout]);
+  } finally {
+    window.clearTimeout(timer);
   }
 }

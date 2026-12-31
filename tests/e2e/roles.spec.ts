@@ -4,6 +4,23 @@ test.beforeEach(async ({ request }) => {
   await request.post("http://127.0.0.1:8787/api/reset");
 });
 
+test("email sign-in buys a seat without a passkey authenticator", async ({ page }) => {
+  // No virtual authenticator. A hung WebAuthn prompt must not block the wallet.
+  await page.addInitScript(() => {
+    if (!navigator.credentials) return;
+    navigator.credentials.create = () => new Promise(() => {});
+  });
+  await page.goto("/#/event/lantern-harbor");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await expect(page.getByRole("button", { name: "Add a passkey" })).toBeVisible({ timeout: 2_000 });
+  await expect(page.getByRole("button", { name: "Continue with email" })).toHaveCount(0);
+  await page.getByRole("button", { name: "ORCH-A3" }).click();
+  await page.getByRole("button", { name: "Pay by card (test / dry-run)" }).click();
+  await page.getByRole("button", { name: "fan" }).click();
+  await expect(page.getByText("ORCH-A3")).toBeVisible();
+  await expect(page.getByAltText("Rotating gate code")).toBeVisible();
+});
+
 test("fan can sign in, buy a seat, and see a rotating gate code", async ({ page }) => {
   await page.goto("/#/home");
   await expect(page.getByRole("link", { name: /TicketSerf/ })).toBeVisible();

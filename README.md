@@ -14,7 +14,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Artist resale rules: face value, cap, royalty, transfer window, or lock.
 - Per-wallet and per-identity purchase limits.
 - Drawing mode for a hot show.
-- Soft wallet from an email, with an optional passkey prompt. No seed phrase in the demo path.
+- Soft wallet from an email. Sign-in opens immediately. A passkey is an optional button afterwards, and a dismissed or missing prompt leaves the wallet signed in. No seed phrase in the demo path.
 - Card dry-run or Stripe test checkout, and devnet SOL purchase against the program.
 - Rotating, wallet-signed gate codes. A punched ticket stays visible and stops working as a key.
 - Venue CSV seat import, gate-staff assignment, and entry counts.

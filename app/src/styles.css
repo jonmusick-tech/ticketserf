@@ -84,6 +84,7 @@ a { color: var(--oxblood); }
   border: 1px solid #e2b8aa;
   font-weight: 600;
 }
+.passkey-row { margin: 0 0 8px; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
 .card {

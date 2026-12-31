@@ -6,7 +6,7 @@ import { buildGatePayload, currentWindow, parseGatePayload, payloadToQr, QR_WIND
 import { buySeat, listTicket, punchTicket, transferTicket } from "./lib/rules";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
 import type { EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
-import { clearSoftWallet, ensureSoftWallet, getSoftWallet, unlockWithPasskey } from "./lib/wallet";
+import { addPasskey, clearSoftWallet, ensureSoftWallet, getSoftWallet } from "./lib/wallet";
 
 type View = "home" | "event" | "fan" | "artist" | "venue" | "gate";
 
@@ -55,9 +55,8 @@ export default function App() {
 
   const event = state?.events.find((e) => e.id === eventId) || null;
 
-  async function login(role: Role) {
+  function login(role: Role) {
     const wallet = ensureSoftWallet(email);
-    await unlockWithPasskey(email).catch(() => false);
     setSession({
       role,
       address: role === "gate" ? "gate-demo" : wallet.address,
@@ -66,6 +65,14 @@ export default function App() {
       kind: "soft",
     });
     setNotice(role === "gate" ? "Door list accepted. Please be kind to the scanner." : "Soft wallet ready. No seed phrase. Please do not tattoo the browser storage.");
+  }
+
+  async function offerPasskey() {
+    const result = await addPasskey(session?.email || email);
+    if (result === "added") setNotice("Passkey saved on this device. The email wallet was already signed in.");
+    else if (result === "unsupported") setNotice("This browser has no passkey prompt. The email wallet still works.");
+    else if (result === "timeout") setNotice("The passkey prompt took too long. The email wallet is already signed in.");
+    else setNotice("Passkey skipped. The email wallet is already signed in.");
   }
 
   function logout() {
@@ -137,6 +144,12 @@ export default function App() {
           : ` Cluster: ${health?.cluster || "unknown"} · ledger: ${health?.mode || "…"} · RPC: ${health?.rpc || "n/a"} · Stripe: ${health?.stripe || "dry-run"}${health?.programId ? ` · program ${shortAddr(health.programId)}` : ""}.`}
       </div>
       {notice ? <div className="banner warn" role="alert">{notice}</div> : null}
+      {session?.kind === "soft" ? (
+        <div className="row passkey-row">
+          <button className="btn" type="button" onClick={() => offerPasskey()}>Add a passkey</button>
+          <span className="muted">Optional. The wallet is already open.</span>
+        </div>
+      ) : null}
 
       {view === "home" && <Home state={state} onOpen={(id) => go("event", id)} />}
       {view === "event" && event && (
