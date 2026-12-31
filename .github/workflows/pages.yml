@@ -41,5 +41,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Pages is still set to the legacy branch deploy. That job can finish
+      # after this one and replace the app with the repository root. Wait so
+      # the Actions artifact is the last write. Remove this once the source
+      # is GitHub Actions.
+      - name: Wait for the legacy branch deploy
+        run: sleep 120
       - id: deployment
         uses: actions/deploy-pages@v4
