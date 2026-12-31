@@ -1,0 +1,33 @@
+{
+  "name": "ticketserf",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TicketSerf — an open-source, fan-serving ticketing proof of concept on Solana devnet",
+  "license": "MIT",
+  "workspaces": [
+    "app",
+    "server"
+  ],
+  "scripts": {
+    "demo": "bash scripts/demo.sh",
+    "dev": "bash scripts/demo.sh",
+    "build": "npm run build -w app",
+    "test:program": "bash scripts/test-program.sh",
+    "test:e2e": "bash scripts/test-e2e.sh",
+    "test": "npm run test:program && npm run test:e2e"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@playwright/test": "^1.66.1",
+    "@solana/web3.js": "^1.99.0",
+    "@types/chai": "^5.2.3",
+    "@types/mocha": "^10.0.10",
+    "chai": "^6.3.0",
+    "mocha": "^11.8.2",
+    "ts-mocha": "^11.1.0",
+    "typescript": "^5.9.3"
+  }
+}

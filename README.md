@@ -1,3 +1,122 @@
-# New repo
+# TicketSerf
 
-This repo was created by a Cursor cloud agent.
+**No fee lunch.**
+
+TicketSerf is an open-source proof of concept for event ticketing. The software is the serf: it carries seats, rules, and door checks for fans and artists. It does not own the room, the show, or the fan.
+
+This repository is a working demo on Solana **devnet or a local validator**. It does not use mainnet, real funds, or committed private keys. Card checkout uses Stripe **test** mode, and falls back to a logged dry-run when no test key is set.
+
+Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Northline Assembly, Harborlight Hall, Redcedar Amphitheater, and The Foundry Room.
+
+## What works
+
+- Discrete seats with an all-in price: face plus a dust protocol fee.
+- Artist resale rules: face value, cap, royalty, transfer window, or lock.
+- Per-wallet and per-identity purchase limits.
+- Drawing mode for a hot show.
+- Soft wallet from an email, with an optional passkey prompt. No seed phrase in the demo path.
+- Card dry-run or Stripe test checkout, and devnet SOL purchase against the program.
+- Rotating, wallet-signed gate codes. A punched ticket stays visible and stops working as a key.
+- Venue CSV seat import, gate-staff assignment, and entry counts.
+- Deterministic ticket art generated from event data.
+- Program tests for mint, resale cap, transfer, punch, double punch, and wallet limits.
+- Browser tests for fan, artist, venue, and gate.
+
+## What is deliberately unfinished
+
+- Production minting should use compressed NFTs. This POC enforces the ticket in the Anchor program so local tests do not need a DAS indexer. See [docs/COSTS.md](docs/COSTS.md).
+- The drawing records entries. It does not yet publish a verifiable random award.
+- Squads multisig is the documented authority model. The demo signs with a local key.
+- Offline gates can conflict. See [docs/GATE.md](docs/GATE.md).
+- Legal constraints are flagged, not solved. See [docs/LEGAL.md](docs/LEGAL.md).
+
+## Run the demo
+
+You need Node 20+, the Solana CLI, and Anchor 1.2.2 if you want the program tests. The UI can also run against the local API without a public devnet deployment.
+
+```bash
+npm install
+npm run demo
+```
+
+Then open [http://127.0.0.1:5173](http://127.0.0.1:5173).
+
+`scripts/demo.sh` creates gitignored keypairs if they are missing, starts a local validator when one is not already running, starts the API on port 8787, and starts the site on port 5173.
+
+Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit that file. The server ignores a Stripe key that does not start with `sk_test_`.
+
+## Screenshots
+
+![Shows](docs/screenshots/shows.png)
+
+![Seat map](docs/screenshots/seat_map.png)
+
+![Fan ticket and rotating gate code](docs/screenshots/fan_ticket.png)
+
+![Gate admission](docs/screenshots/gate_scan.png)
+
+![Artist desk](docs/screenshots/artist_desk.png)
+
+![Venue desk](docs/screenshots/venue_desk.png)
+
+## Walkthrough
+
+1. Open **Shows**. Each card shows the all-in price before you pick a seat.
+2. Open **Lantern Hours**, continue with the sample email, pick `ORCH-A1`, and pay by card. Without Stripe keys the server logs a dry-run and still issues the demo ticket.
+3. Open **fan**. The ticket art is generated from the event. The gate code rotates about every 30 seconds.
+4. Open **gate**, clock in, paste the gate code, and admit the fan. Paste the same code again: the second check fails because the ticket is punched.
+5. Open **artist** to set resale rules, issue a backstage pass, and read sales.
+6. Open **venue** to import a CSV seat map and see admissions.
+7. Open **Marisol Venn** to enter the drawing instead of racing a buy button.
+8. Copper Kite is transfer-locked in the seed data. A transfer attempt should fail until the artist opens the window.
+
+## Tests
+
+```bash
+npm run test:program
+npm run test:e2e
+```
+
+Program tests start a local validator. They do not talk to mainnet.
+
+## Program id
+
+The local build used for this proof of concept deployed program id `4j7E4o2CK3US3fp9xDhprusThaowipjWQEDX4a5yVVMJ` to a local validator. That id is the public key of a gitignored keypair. A fresh clone generates its own keypair and its own id unless the publisher deploys and records one.
+
+A public devnet deployment was not completed here: the devnet faucet rate-limited the build wallet. Fund a devnet wallet, deploy with `anchor program deploy --provider.cluster devnet`, and publish the resulting id. This proof of concept does not ship a mainnet deployment.
+
+The browser walkthrough uses the demo ledger, which mirrors the program rules. `npm run test:program` is what exercises mint, transfer, punch, and double-use on chain.
+
+## Repository layout
+
+```text
+app/                 static front end
+server/              checkout, rate limits, demo ledger
+programs/ticketserf  on-chain rules
+docs/                costs, gate, complaints, legal notes
+scripts/demo.sh      one-command local demo
+```
+
+## Docs
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/COSTS.md](docs/COSTS.md)
+- [docs/GATE.md](docs/GATE.md)
+- [docs/ANTI_SCALPING.md](docs/ANTI_SCALPING.md)
+- [docs/COMPLAINTS.md](docs/COMPLAINTS.md) — public complaints and citations
+- [docs/LEGAL.md](docs/LEGAL.md) — not legal advice
+
+## Publish
+
+The front end is a static build in `app/dist` after `npm run build`. GitHub Pages can host that folder if the API URL is configured for the host that runs `server/`. The API, Stripe webhooks, and any mint authority stay off the static host.
+
+Before a public repository or a public demo:
+
+- confirm no keypair, `.env`, or ledger with personal data is committed
+- keep the cluster on devnet or localnet
+- replace sample emails if real people will use the demo
+- have counsel read [docs/LEGAL.md](docs/LEGAL.md)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

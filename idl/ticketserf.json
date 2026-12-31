@@ -1,0 +1,1630 @@
+{
+  "address": "4j7E4o2CK3US3fp9xDhprusThaowipjWQEDX4a5yVVMJ",
+  "metadata": {
+    "name": "ticketserf",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "TicketSerf on-chain ticketing rules: mint, transfer limits, and punch"
+  },
+  "instructions": [
+    {
+      "name": "assign_gate",
+      "discriminator": [
+        63,
+        237,
+        112,
+        188,
+        184,
+        9,
+        213,
+        162
+      ],
+      "accounts": [
+        {
+          "name": "event"
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        },
+        {
+          "name": "staff"
+        },
+        {
+          "name": "gate",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "staff"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "award_draw",
+      "discriminator": [
+        19,
+        6,
+        60,
+        146,
+        224,
+        74,
+        93,
+        128
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        },
+        {
+          "name": "buyer"
+        },
+        {
+          "name": "entry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  114,
+                  97,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  105,
+                  99,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.seat_index"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  97,
+                  108,
+                  108,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "identity_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  100,
+                  101,
+                  110,
+                  116,
+                  105,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.identity_hash"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "MintArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "buy_resale",
+      "discriminator": [
+        71,
+        230,
+        159,
+        123,
+        90,
+        231,
+        111,
+        104
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "buyer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "seller",
+          "writable": true
+        },
+        {
+          "name": "payout",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "buy_with_sol",
+      "docs": [
+        "Fan pays the posted all-in price in lamports. Face goes to the artist",
+        "payout wallet; the dust protocol fee goes to the treasury."
+      ],
+      "discriminator": [
+        49,
+        57,
+        124,
+        194,
+        240,
+        20,
+        216,
+        102
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "buyer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "payout",
+          "writable": true
+        },
+        {
+          "name": "treasury",
+          "writable": true
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  105,
+                  99,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.seat_index"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  97,
+                  108,
+                  108,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "identity_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  100,
+                  101,
+                  110,
+                  116,
+                  105,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.identity_hash"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "MintArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cancel_event",
+      "discriminator": [
+        55,
+        143,
+        36,
+        45,
+        59,
+        241,
+        89,
+        119
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancel_listing",
+      "discriminator": [
+        41,
+        183,
+        50,
+        232,
+        230,
+        233,
+        157,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_event",
+      "discriminator": [
+        49,
+        219,
+        29,
+        203,
+        22,
+        98,
+        100,
+        87
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  118,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              },
+              {
+                "kind": "arg",
+                "path": "args.event_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "payout"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "CreateEventArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "enter_draw",
+      "discriminator": [
+        225,
+        0,
+        85,
+        233,
+        162,
+        251,
+        172,
+        94
+      ],
+      "accounts": [
+        {
+          "name": "event"
+        },
+        {
+          "name": "entrant",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "entry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  114,
+                  97,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "entrant"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "identity_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "initialize",
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "protocol_fee_lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "list_for_resale",
+      "discriminator": [
+        235,
+        101,
+        201,
+        204,
+        83,
+        163,
+        213,
+        243
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "price_lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "mint_ticket",
+      "docs": [
+        "Authority mint after a card payment (or a dry-run). Buyer need not sign."
+      ],
+      "discriminator": [
+        159,
+        167,
+        223,
+        60,
+        138,
+        6,
+        23,
+        29
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        },
+        {
+          "name": "buyer"
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  105,
+                  99,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.seat_index"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  97,
+                  108,
+                  108,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "identity_tally",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  100,
+                  101,
+                  110,
+                  116,
+                  105,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "arg",
+                "path": "args.identity_hash"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "MintArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "punch",
+      "docs": [
+        "Punch once. A second punch fails because the ticket account is already",
+        "marked. Concurrent punches serialize on that account; the loser sees",
+        "`AlreadyPunched`."
+      ],
+      "discriminator": [
+        115,
+        105,
+        191,
+        255,
+        30,
+        78,
+        117,
+        50
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "gate",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "event"
+              },
+              {
+                "kind": "account",
+                "path": "staff"
+              }
+            ]
+          }
+        },
+        {
+          "name": "staff",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "refund_ticket",
+      "docs": [
+        "Voids the ticket. Lamport refunds are paid by the payout wallet, which",
+        "must sign. Card refunds are a Stripe concern, not this instruction."
+      ],
+      "discriminator": [
+        178,
+        97,
+        75,
+        218,
+        227,
+        28,
+        21,
+        73
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "payout",
+          "docs": [
+            "Payout wallet signs the lamport refund."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "set_rules",
+      "discriminator": [
+        66,
+        148,
+        196,
+        43,
+        232,
+        210,
+        174,
+        169
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "event"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "SetRulesArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "transfer_ticket",
+      "discriminator": [
+        191,
+        184,
+        74,
+        239,
+        164,
+        172,
+        188,
+        32
+      ],
+      "accounts": [
+        {
+          "name": "event",
+          "relations": [
+            "ticket"
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "signer": true
+        },
+        {
+          "name": "new_owner"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    },
+    {
+      "name": "DrawEntry",
+      "discriminator": [
+        154,
+        103,
+        145,
+        77,
+        185,
+        228,
+        15,
+        199
+      ]
+    },
+    {
+      "name": "Event",
+      "discriminator": [
+        125,
+        192,
+        125,
+        158,
+        9,
+        115,
+        152,
+        233
+      ]
+    },
+    {
+      "name": "GateStaff",
+      "discriminator": [
+        246,
+        133,
+        122,
+        114,
+        212,
+        101,
+        39,
+        103
+      ]
+    },
+    {
+      "name": "Tally",
+      "discriminator": [
+        126,
+        11,
+        29,
+        33,
+        32,
+        101,
+        239,
+        25
+      ]
+    },
+    {
+      "name": "Ticket",
+      "discriminator": [
+        41,
+        228,
+        24,
+        165,
+        78,
+        90,
+        235,
+        200
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "FeeTooHigh",
+      "msg": "Protocol fee is capped so it stays dust, not a business model."
+    },
+    {
+      "code": 6001,
+      "name": "NameTooLong",
+      "msg": "Name is longer than the ledger allows."
+    },
+    {
+      "code": 6002,
+      "name": "BadLimit",
+      "msg": "A limit must be at least one."
+    },
+    {
+      "code": 6003,
+      "name": "BadRule",
+      "msg": "That rule is not one this program knows."
+    },
+    {
+      "code": 6004,
+      "name": "BadWindow",
+      "msg": "Transfer window closes before it opens."
+    },
+    {
+      "code": 6005,
+      "name": "CosignerRequired",
+      "msg": "The second signer did not show up."
+    },
+    {
+      "code": 6006,
+      "name": "WalletLimit",
+      "msg": "This wallet already holds its share of seats."
+    },
+    {
+      "code": 6007,
+      "name": "IdentityLimit",
+      "msg": "This identity already holds its share of seats."
+    },
+    {
+      "code": 6008,
+      "name": "UnknownSeat",
+      "msg": "That seat is not on this map."
+    },
+    {
+      "code": 6009,
+      "name": "SoldOut",
+      "msg": "The room is sold out."
+    },
+    {
+      "code": 6010,
+      "name": "DrawOnly",
+      "msg": "This sale is a drawing, not a footrace."
+    },
+    {
+      "code": 6011,
+      "name": "NotADraw",
+      "msg": "This event is not a drawing."
+    },
+    {
+      "code": 6012,
+      "name": "AlreadyAwarded",
+      "msg": "That drawing entry was already awarded."
+    },
+    {
+      "code": 6013,
+      "name": "Unauthorized",
+      "msg": "You do not hold this ticket."
+    },
+    {
+      "code": 6014,
+      "name": "TicketNotTransferable",
+      "msg": "This ticket cannot move."
+    },
+    {
+      "code": 6015,
+      "name": "TransferLocked",
+      "msg": "The artist locked transfers."
+    },
+    {
+      "code": 6016,
+      "name": "TransferWindowClosed",
+      "msg": "Transfers are outside the window the artist set."
+    },
+    {
+      "code": 6017,
+      "name": "PassNotTransferable",
+      "msg": "Backstage passes stay with the person they were handed to."
+    },
+    {
+      "code": 6018,
+      "name": "BadPrice",
+      "msg": "Price must be greater than zero."
+    },
+    {
+      "code": 6019,
+      "name": "PriceAboveCap",
+      "msg": "That price is above the artist's cap."
+    },
+    {
+      "code": 6020,
+      "name": "NotListed",
+      "msg": "This ticket is not listed."
+    },
+    {
+      "code": 6021,
+      "name": "AlreadyPunched",
+      "msg": "This ticket was already punched."
+    },
+    {
+      "code": 6022,
+      "name": "GateInactive",
+      "msg": "This gate wallet is not on the door list."
+    },
+    {
+      "code": 6023,
+      "name": "WrongEvent",
+      "msg": "That ticket is for a different room."
+    },
+    {
+      "code": 6024,
+      "name": "EventCancelled",
+      "msg": "The event was cancelled."
+    },
+    {
+      "code": 6025,
+      "name": "EventNotCancelled",
+      "msg": "Refunds wait until the event is cancelled."
+    },
+    {
+      "code": 6026,
+      "name": "AlreadyRefunded",
+      "msg": "This ticket was already refunded."
+    },
+    {
+      "code": 6027,
+      "name": "PayoutUnderfunded",
+      "msg": "The payout wallet cannot cover the refund."
+    },
+    {
+      "code": 6028,
+      "name": "MathOverflow",
+      "msg": "The numbers overflowed. Even serfs have limits."
+    }
+  ],
+  "types": [
+    {
+      "name": "Config",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "protocol_fee_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreateEventArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "event_id",
+            "type": "u64"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "artist_name",
+            "type": "string"
+          },
+          {
+            "name": "venue_name",
+            "type": "string"
+          },
+          {
+            "name": "starts_at",
+            "type": "i64"
+          },
+          {
+            "name": "doors_at",
+            "type": "i64"
+          },
+          {
+            "name": "face_price_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "max_per_wallet",
+            "type": "u8"
+          },
+          {
+            "name": "max_per_identity",
+            "type": "u8"
+          },
+          {
+            "name": "resale_mode",
+            "type": "u8"
+          },
+          {
+            "name": "resale_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "royalty_bps",
+            "type": "u16"
+          },
+          {
+            "name": "transfer_opens_at",
+            "type": "i64"
+          },
+          {
+            "name": "transfer_closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "sale_mode",
+            "type": "u8"
+          },
+          {
+            "name": "seats_total",
+            "type": "u32"
+          },
+          {
+            "name": "cosigner",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DrawEntry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "event",
+            "type": "pubkey"
+          },
+          {
+            "name": "entrant",
+            "type": "pubkey"
+          },
+          {
+            "name": "identity_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "awarded",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Event",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "payout",
+            "type": "pubkey"
+          },
+          {
+            "name": "cosigner",
+            "type": "pubkey"
+          },
+          {
+            "name": "event_id",
+            "type": "u64"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "artist_name",
+            "type": "string"
+          },
+          {
+            "name": "venue_name",
+            "type": "string"
+          },
+          {
+            "name": "starts_at",
+            "type": "i64"
+          },
+          {
+            "name": "doors_at",
+            "type": "i64"
+          },
+          {
+            "name": "face_price_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "max_per_wallet",
+            "type": "u8"
+          },
+          {
+            "name": "max_per_identity",
+            "type": "u8"
+          },
+          {
+            "name": "resale_mode",
+            "type": "u8"
+          },
+          {
+            "name": "resale_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "royalty_bps",
+            "type": "u16"
+          },
+          {
+            "name": "transfer_opens_at",
+            "type": "i64"
+          },
+          {
+            "name": "transfer_closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "sale_mode",
+            "type": "u8"
+          },
+          {
+            "name": "seats_total",
+            "type": "u32"
+          },
+          {
+            "name": "seats_sold",
+            "type": "u32"
+          },
+          {
+            "name": "cancelled",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GateStaff",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "event",
+            "type": "pubkey"
+          },
+          {
+            "name": "staff",
+            "type": "pubkey"
+          },
+          {
+            "name": "active",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MintArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "seat_index",
+            "type": "u32"
+          },
+          {
+            "name": "seat_label",
+            "type": "string"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "identity_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "face_paid_lamports",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SetRulesArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "resale_mode",
+            "type": "u8"
+          },
+          {
+            "name": "resale_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "royalty_bps",
+            "type": "u16"
+          },
+          {
+            "name": "transfer_opens_at",
+            "type": "i64"
+          },
+          {
+            "name": "transfer_closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "max_per_wallet",
+            "type": "u8"
+          },
+          {
+            "name": "max_per_identity",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Tally",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "event",
+            "type": "pubkey"
+          },
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "identity_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "count",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Ticket",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "event",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "seat_index",
+            "type": "u32"
+          },
+          {
+            "name": "seat_label",
+            "type": "string"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "face_paid_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "list_price_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "identity_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "punched_at",
+            "type": "i64"
+          },
+          {
+            "name": "punch_gate",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ]
+}
