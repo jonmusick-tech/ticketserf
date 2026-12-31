@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { ticketDataUri } from "./lib/art";
-import { DEMO_ONLY, fetchState, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
+import { DEMO_ONLY, fetchState, loadGateCache, loadRehearsal, postAction, saveRehearsal, type ApiHealth } from "./lib/api";
 import { shortAddr } from "./lib/identity";
 import { buildGatePayload, consumeScan, currentWindow, parseGatePayload, payloadToQr, QR_WINDOW_SEC, verifyGatePayload } from "./lib/qr";
-import { buySeat, gateLabel, listTicket, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
+import { adjacentSuggestions, buySeat, buySeats, claimTicket, createClaim, gateLabel, listTicket, revokeClaim, scanTicket, transferTicket, type ScanAction } from "./lib/rules";
 import { captureFrame, feedback, loadHolderPhotos, readQrFromVideo, saveHolderPhoto } from "./lib/scan";
 import { allIn, formatSol, formatUsdFromLamports, seedState } from "./lib/seed";
-import type { EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
+import type { ClaimRecord, EventRecord, LedgerState, Role, Session, TicketRecord, VenueMap } from "./lib/types";
 import { addPasskey, clearSoftWallet, ensureSoftWallet, getSoftWallet } from "./lib/wallet";
 
-type View = "home" | "event" | "fan" | "artist" | "venue" | "gate";
+type View = "home" | "event" | "fan" | "artist" | "venue" | "gate" | "claim";
 
 const OFFLINE_PUNCHES = "ticketserf.offline.punches";
 
@@ -17,7 +17,7 @@ function useHash(): [View, string | null, (v: View, id?: string) => void] {
   const parse = () => {
     const raw = location.hash.replace(/^#\/?/, "");
     const [view, id] = raw.split("/");
-    const allowed: View[] = ["home", "event", "fan", "artist", "venue", "gate"];
+    const allowed: View[] = ["home", "event", "fan", "artist", "venue", "gate", "claim"];
     return {
       view: (allowed.includes(view as View) ? view : "home") as View,
       id: id || null,
@@ -39,6 +39,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [email, setEmail] = useState("fan@example.test");
+  const [online, setOnline] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
 
   async function refresh() {
     const next = await fetchState();
@@ -53,11 +54,33 @@ export default function App() {
       setSession({ role: "fan", address: wallet.address, label: wallet.email, email: wallet.email, kind: "soft" });
     }
     const sync = () => { refresh().catch((err) => setNotice(String(err.message || err))); };
+    const goOnline = () => {
+      setOnline(true);
+      void (async () => {
+        const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]") as { ticketId: string; eventId: string; gate: string; action?: string; owner?: string }[];
+        if (queued.length && !DEMO_ONLY) {
+          for (const item of queued) {
+            await fetch("/api/punch", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(item),
+            }).catch(() => null);
+          }
+        }
+        if (queued.length) localStorage.removeItem(OFFLINE_PUNCHES);
+        await refresh();
+      })().catch((err) => setNotice(String(err.message || err)));
+    };
+    const goOffline = () => setOnline(false);
     window.addEventListener("focus", sync);
     window.addEventListener("hashchange", sync);
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
     return () => {
       window.removeEventListener("focus", sync);
       window.removeEventListener("hashchange", sync);
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
     };
   }, []);
 
@@ -152,6 +175,13 @@ export default function App() {
           : ` Cluster: ${health?.cluster || "unknown"} · ledger: ${health?.mode || "…"} · RPC: ${health?.rpc || "n/a"} · Stripe: ${health?.stripe || "dry-run"}${health?.programId ? ` · program ${shortAddr(health.programId)}` : ""}.`}
       </div>
       {notice ? <div className="banner warn" role="alert">{notice}</div> : null}
+      {!online ? (
+        <div className="banner warn" role="status">
+          {state.tickets.some((t) => t.owner === session?.address)
+            ? "Offline, ticket ready. The gate code is signed on this phone. Buying still needs a connection."
+            : "Offline. Buying needs a connection. A ticket already on this phone can still show its gate code."}
+        </div>
+      ) : null}
       {session?.kind === "soft" ? (
         <div className="row passkey-row">
           <button className="btn" type="button" onClick={() => offerPasskey()}>Add a passkey</button>
@@ -167,18 +197,22 @@ export default function App() {
           email={email}
           setEmail={setEmail}
           onLogin={() => login("fan")}
-          onBuy={async (seatId, payment) => {
+          online={online}
+          held={state.tickets.filter((t) => t.eventId === event.id && t.owner === session?.address && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length}
+          onBuy={async (seatIds, payment) => {
             if (!session) return setNotice("Sign in first. The seat will wait. Probably.");
+            if (!navigator.onLine) return setNotice("Buying needs a connection. The seat map can wait until the radio returns.");
             await mutate("/api/buy", {
               eventId: event.id,
-              seatId,
+              seatIds,
+              seatId: seatIds[0],
               owner: session.address,
               ownerLabel: session.label,
               email: session.email || email,
               payment,
-            }, (s) => buySeat(s, {
+            }, (s) => buySeats(s, {
               eventId: event.id,
-              seatId,
+              seatIds,
               owner: session.address,
               ownerLabel: session.label,
               email: session.email || email,
@@ -216,6 +250,46 @@ export default function App() {
               listTicket(s, ticketId, session.address, price),
             );
           }}
+          onClaim={async (ticketId, friendEmail) => {
+            if (!session) return null;
+            try {
+              const result = await postAction<{ claim: ClaimRecord; state: LedgerState }>(
+                "/api/claim/create",
+                { ticketId, owner: session.address, friendEmail },
+                () => {
+                  const current = structuredClone(state);
+                  const claim = createClaim(current, ticketId, session.address, friendEmail);
+                  saveRehearsal(current);
+                  return { claim, state: current };
+                },
+              );
+              setState(result.state);
+              setNotice("Claim link ready. This demo shows it on screen. It does not send email.");
+              return result.claim;
+            } catch (err) {
+              setNotice(err instanceof Error ? err.message : String(err));
+              return null;
+            }
+          }}
+          onRevoke={async (ticketId) => {
+            if (!session) return;
+            await mutate("/api/claim/revoke", { ticketId, owner: session.address }, (s) =>
+              revokeClaim(s, ticketId, session.address),
+            );
+          }}
+        />
+      )}
+      {view === "claim" && (
+        <ClaimPage
+          state={state}
+          token={eventId || ""}
+          onClaimed={(nextSession) => {
+            setSession(nextSession);
+            go("fan");
+          }}
+          onNotice={setNotice}
+          onState={setState}
+          health={health}
         />
       )}
       {view === "artist" && (
@@ -301,7 +375,8 @@ export default function App() {
               const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]");
               queued.push({ ticketId, eventId, gate, action, owner, at: Date.now() });
               localStorage.setItem(OFFLINE_PUNCHES, JSON.stringify(queued));
-              const local = scanTicket(structuredClone(state), ticketId, eventId, gate, action, owner);
+              const cached = loadGateCache() || state;
+              const local = scanTicket(structuredClone(cached), ticketId, eventId, gate, action, owner);
               saveRehearsal(local.state);
               setState(local.state);
               setNotice(local.result === "admitted" ? `${local.reason || "Admitted"} Offline. The serf will sync when the radio returns.` : local.reason || "Rejected");
@@ -334,8 +409,18 @@ export default function App() {
             else setNotice("");
             return outcome;
           }}
+          cached={!online}
           onSync={async () => {
             const queued = JSON.parse(localStorage.getItem(OFFLINE_PUNCHES) || "[]") as { ticketId: string; eventId: string; gate: string; action?: ScanAction; owner?: string }[];
+            if (!navigator.onLine) {
+              setNotice("Sync needs a connection. The cached ticket list is still on this phone.");
+              return;
+            }
+            if (DEMO_ONLY || health?.mode === "rehearsal") {
+              localStorage.removeItem(OFFLINE_PUNCHES);
+              setNotice(queued.length ? `Synced ${queued.length} offline punch${queued.length === 1 ? "" : "es"}.` : "Nothing to sync. The door was quiet.");
+              return;
+            }
             for (const item of queued) {
               await mutate("/api/punch", item, (s) => scanTicket(s, item.ticketId, item.eventId, item.gate, item.action || "enter", item.owner || s.tickets.find((t) => t.id === item.ticketId)?.owner || "").state);
             }
@@ -396,18 +481,33 @@ function EventPage(props: {
   email: string;
   setEmail: (v: string) => void;
   onLogin: () => void;
-  onBuy: (seatId: string, payment: "sol" | "card") => void;
+  online: boolean;
+  held: number;
+  onBuy: (seatIds: string[], payment: "sol" | "card") => void;
   onDraw: () => void;
 }) {
   const { event } = props;
-  const [seatId, setSeatId] = useState<string>("");
+  const [seatIds, setSeatIds] = useState<string[]>([]);
+  const remaining = Math.max(0, event.maxPerWallet - props.held);
   const open = event.seats.filter((s) => !event.soldSeatIds.includes(s.id));
+  const unit = allIn(event.facePriceLamports, event.protocolFeeLamports);
+  const suggestions = adjacentSuggestions(event, seatIds, remaining);
+
+  function toggle(id: string) {
+    setSeatIds((current) => {
+      if (current.includes(id)) return current.filter((seatId) => seatId !== id);
+      if (current.length >= remaining) return current;
+      return [...current, id];
+    });
+  }
+
   return (
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>{event.title}</h1>
-      <p className="muted">{event.artistName} at {event.venueName}. Limit {event.maxPerWallet} per wallet, {event.maxPerIdentity} per identity.</p>
-      <p className="price">{formatUsdFromLamports(allIn(event.facePriceLamports, event.protocolFeeLamports))} all-in, before anyone invents a convenience.</p>
+      <p className="muted">{event.artistName} at {event.venueName}. Limit {event.maxPerWallet} per wallet, {event.maxPerIdentity} per identity. This wallet can still take {remaining}.</p>
+      <p className="price">{formatUsdFromLamports(unit)} all-in, before anyone invents a convenience.</p>
       <p className="muted">The price is the price.</p>
+      {!props.online ? <p className="banner warn">Buying needs a connection. You can look at the map. The checkout waits for the radio.</p> : null}
       {!props.session && (
         <div className="card stack">
           <label>Email for the soft wallet
@@ -420,34 +520,53 @@ function EventPage(props: {
         <div className="card stack">
           <h2>Drawing, not a stampede</h2>
           <p className="muted">Hot rooms get a hat, not a footrace. {event.drawEntries.length} entries so far.</p>
-          <button className="btn primary" onClick={props.onDraw}>Enter the drawing</button>
+          <button className="btn primary" disabled={!props.online} onClick={props.onDraw}>Enter the drawing</button>
         </div>
       ) : (
         <>
           <div className="seatmap">
             {event.seats.map((seat) => {
               const sold = event.soldSeatIds.includes(seat.id);
+              const picked = seatIds.includes(seat.id);
               return (
                 <button
                   key={seat.id}
-                  className={`seat ${sold ? "sold" : ""} ${seatId === seat.id ? "picked" : ""}`}
-                  disabled={sold}
-                  onClick={() => setSeatId(seat.id)}
+                  className={`seat ${sold ? "sold" : ""} ${picked ? "picked" : ""}`}
+                  disabled={sold || (!picked && seatIds.length >= remaining)}
+                  onClick={() => toggle(seat.id)}
                 >
                   {seat.label}
                 </button>
               );
             })}
           </div>
-          <p className="muted">{open.length} seats still unsold. A serf can count.</p>
+          <p className="muted">{open.length} seats still unsold. A serf can count. Pick up to {remaining} for one checkout.</p>
+          {suggestions.length > 0 ? (
+            <div className="row">
+              <span className="muted">Sit together:</span>
+              {suggestions.map((seat) => (
+                <button key={seat.id} className="btn" type="button" onClick={() => toggle(seat.id)}>
+                  Add {seat.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <p className="price" data-testid="checkout-total">
+            {seatIds.length} seat{seatIds.length === 1 ? "" : "s"} · {formatUsdFromLamports(unit * seatIds.length)} all-in
+          </p>
+          <p className="muted">{seatIds.length ? seatIds.join(", ") : "No seats selected."}</p>
           <div className="row">
-            <button className="btn primary" disabled={!seatId} onClick={() => props.onBuy(seatId, "card")}>Pay by card (test / dry-run)</button>
-            <button className="btn" disabled={!seatId} onClick={() => props.onBuy(seatId, "sol")}>Pay with devnet SOL</button>
+            <button className="btn primary" disabled={!seatIds.length || !props.online} onClick={() => props.onBuy(seatIds, "card")}>Pay by card (test / dry-run)</button>
+            <button className="btn" disabled={!seatIds.length || !props.online} onClick={() => props.onBuy(seatIds, "sol")}>Pay with devnet SOL</button>
           </div>
         </>
       )}
     </section>
   );
+}
+
+function claimLink(token: string): string {
+  return `${location.origin}${location.pathname}#/claim/${token}`;
 }
 
 function FanPage(props: {
@@ -460,9 +579,13 @@ function FanPage(props: {
   onLogout: () => void;
   onTransfer: (ticketId: string, to: string) => void;
   onList: (ticketId: string, price: number) => void;
+  onClaim: (ticketId: string, friendEmail: string) => Promise<ClaimRecord | null>;
+  onRevoke: (ticketId: string) => void;
 }) {
   const mine = props.state.tickets.filter((t) => t.owner === props.session?.address);
   const [to, setTo] = useState("");
+  const [friendEmail, setFriendEmail] = useState("friend@example.test");
+  const [links, setLinks] = useState<Record<string, string>>({});
   return (
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>Your tickets</h1>
@@ -482,9 +605,53 @@ function FanPage(props: {
         </div>
       )}
       <div className="grid">
-        {mine.map((ticket) => (
-          <TicketCard key={ticket.id} ticket={ticket} event={props.state.events.find((e) => e.id === ticket.eventId)!} />
-        ))}
+        {mine.map((ticket) => {
+          const pending = props.state.claims.find((claim) => claim.ticketId === ticket.id && claim.status === "pending");
+          return (
+            <div className="stack" key={ticket.id}>
+              <TicketCard ticket={ticket} event={props.state.events.find((e) => e.id === ticket.eventId)!} />
+              <div className="card stack">
+                <h3>Send {ticket.seatLabel} to a friend</h3>
+                <p className="muted">Until they claim it, you still hold it. You can show it, send the link again, or take it back. A claim is a face-value transfer, not a resale.</p>
+                <label>Friend email
+                  <input value={friendEmail} onChange={(e) => setFriendEmail(e.target.value)} aria-label={`Friend email for ${ticket.seatLabel}`} />
+                </label>
+                <div className="row">
+                  <button
+                    className="btn primary"
+                    onClick={async () => {
+                      const claim = await props.onClaim(ticket.id, friendEmail);
+                      if (claim) setLinks((current) => ({ ...current, [ticket.id]: claimLink(claim.token) }));
+                    }}
+                  >
+                    {pending ? "Send again" : "Send to a friend"}
+                  </button>
+                  {pending ? (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        props.onRevoke(ticket.id);
+                        setLinks((current) => {
+                          const next = { ...current };
+                          delete next[ticket.id];
+                          return next;
+                        });
+                      }}
+                    >
+                      Take it back
+                    </button>
+                  ) : null}
+                </div>
+                {pending || links[ticket.id] ? (
+                  <label>Claim link
+                    <textarea readOnly rows={3} value={links[ticket.id] || (pending ? claimLink(pending.token) : "")} aria-label={`Claim link for ${ticket.seatLabel}`} />
+                  </label>
+                ) : null}
+                {pending ? <p className="muted">Waiting for {pending.friendEmail}. You can still show this ticket.</p> : null}
+              </div>
+            </div>
+          );
+        })}
       </div>
       {mine.length === 0 && <p className="muted">No tickets yet. The serf checked under the rug.</p>}
       {mine[0] && (
@@ -497,6 +664,64 @@ function FanPage(props: {
             <button className="btn" onClick={() => props.onTransfer(mine[0].id, to)}>Transfer</button>
             <button className="btn" onClick={() => props.onList(mine[0].id, mine[0].facePaidLamports)}>List at face</button>
           </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ClaimPage(props: {
+  state: LedgerState;
+  token: string;
+  health: ApiHealth | null;
+  onClaimed: (session: Session) => void;
+  onNotice: (note: string) => void;
+  onState: (state: LedgerState) => void;
+}) {
+  const claim = props.state.claims.find((item) => item.token === props.token && item.status === "pending");
+  const ticket = claim ? props.state.tickets.find((item) => item.id === claim.ticketId) : null;
+  const [friendEmail, setFriendEmail] = useState(claim?.friendEmail || "");
+  useEffect(() => {
+    if (claim?.friendEmail) setFriendEmail(claim.friendEmail);
+  }, [claim?.friendEmail]);
+  return (
+    <section className="stack" style={{ marginTop: 24 }}>
+      <h1>Claim a ticket</h1>
+      <p className="muted">Open the email wallet for the address this ticket was sent to. No seed phrase. No crypto lecture.</p>
+      {!claim || !ticket ? (
+        <p>That claim link is closed, already used, or not in this ledger. The static demo keeps the ledger in the buyer&apos;s browser, so open the link on that same device. The local API demo shares one ledger across browsers.</p>
+      ) : (
+        <div className="card stack">
+          <strong>{ticket.seatLabel}</strong>
+          <p className="muted">Sent to {claim.friendEmail}. The buyer still holds it until you claim.</p>
+          <label>Your email
+            <input value={friendEmail} onChange={(e) => setFriendEmail(e.target.value)} />
+          </label>
+          <button
+            className="btn primary"
+            onClick={async () => {
+              try {
+                const wallet = ensureSoftWallet(friendEmail);
+                const result = await postAction<{ state: LedgerState }>(
+                  "/api/claim",
+                  { token: props.token, friendEmail, newOwner: wallet.address, newLabel: wallet.email },
+                  async () => {
+                    const current = structuredClone(props.state);
+                    await claimTicket(current, props.token, friendEmail, wallet.address, wallet.email);
+                    saveRehearsal(current);
+                    return { state: current };
+                  },
+                );
+                props.onState(result.state);
+                props.onClaimed({ role: "fan", address: wallet.address, label: wallet.email, email: wallet.email, kind: "soft" });
+                props.onNotice("Ticket claimed. It is in your email wallet now.");
+              } catch (err) {
+                props.onNotice(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            Open email wallet and claim
+          </button>
         </div>
       )}
     </section>
@@ -755,6 +980,7 @@ function GatePage(props: {
   onLogin: () => void;
   onScan: (ticketId: string, eventId: string, action: ScanAction, owner: string) => Promise<{ result: string; reason?: string; label?: string } | void>;
   onSync: () => void;
+  cached: boolean;
 }) {
   const [raw, setRaw] = useState("");
   const [result, setResult] = useState("");
@@ -867,6 +1093,7 @@ function GatePage(props: {
     <section className="stack" style={{ marginTop: 24 }}>
       <h1>Gate</h1>
       <p className="muted">Phone camera is the door. Paste is the fallback. A second entry while the ticket is inside gets a polite no.</p>
+      {props.cached ? <p className="banner warn">Offline. Checking the cached ticket list and holder keys on this phone.</p> : <p className="muted">Ticket list cached for the door. {props.state.tickets.length} tickets on this phone.</p>}
       {props.session?.role !== "gate" && <button className="btn primary" onClick={props.onLogin}>Clock in</button>}
       <div className="stats">
         <div className="stat"><b>{admitted}</b><span className="muted">inside</span></div>

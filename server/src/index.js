@@ -84,6 +84,7 @@ function seedState() {
     tickets: [],
     sales: [],
     punches: [],
+    claims: [],
   };
 }
 
@@ -126,12 +127,101 @@ function hydrate(state) {
     event.reentryCutoff ??= 0;
     event.transfersUnlocked ??= false;
   }
+  state.claims ??= [];
   for (const ticket of state.tickets) {
     if (ticket.status === "punched") ticket.status = "in_venue";
     ticket.reentryCount ??= 0;
     ticket.enteredBy ??= ticket.status === "in_venue" || ticket.status === "out_on_pass" ? ticket.owner : null;
   }
   return state;
+}
+
+function revokePending(state, ticketId) {
+  state.claims ??= [];
+  for (const claim of state.claims) {
+    if (claim.ticketId === ticketId && claim.status === "pending") claim.status = "revoked";
+  }
+}
+
+function buyMany(state, body) {
+  const seatIds = Array.isArray(body.seatIds) && body.seatIds.length ? body.seatIds : body.seatId ? [body.seatId] : [];
+  if (!seatIds.length) throw new Error("Pick at least one seat.");
+  const unique = [...new Set(seatIds)];
+  if (unique.length !== seatIds.length) throw new Error("That seat is already in this checkout.");
+  const event = state.events.find((e) => e.id === body.eventId);
+  if (!event) throw new Error("No such event.");
+  const held = state.tickets.filter((t) => t.eventId === event.id && t.owner === body.owner && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length;
+  const counting = unique.filter((id) => {
+    const seat = event.seats.find((s) => s.id === id);
+    return seat && (seat.kind === "seat" || seat.kind === "ga");
+  }).length;
+  if (held + counting > event.maxPerWallet) throw new Error(`This wallet can hold ${event.maxPerWallet} seats for this show.`);
+  for (const seatId of unique) {
+    if (event.soldSeatIds.includes(seatId)) throw new Error("That seat is taken.");
+  }
+  return unique.map((seatId) => buySeat(state, { ...body, seatId }));
+}
+
+function createClaim(state, body) {
+  state.claims ??= [];
+  const ticket = state.tickets.find((t) => t.id === body.ticketId);
+  if (!ticket) throw new Error("No such ticket.");
+  const event = state.events.find((e) => e.id === ticket.eventId);
+  if (ticket.owner !== body.owner) throw new Error("You do not hold this ticket.");
+  const email = String(body.friendEmail || "").trim().toLowerCase();
+  if (!email.includes("@")) throw new Error("A friend claim needs an email.");
+  const blocked = transferBlock(event, ticket);
+  if (blocked) throw new Error(blocked);
+  const existing = state.claims.find((claim) => claim.ticketId === ticket.id && claim.status === "pending");
+  if (existing) {
+    existing.friendEmail = email;
+    existing.token = uid("claim") + randomBytes(8).toString("hex");
+    existing.createdAt = Date.now();
+    return existing;
+  }
+  const claim = {
+    id: uid("clm"),
+    token: uid("claim") + randomBytes(8).toString("hex"),
+    ticketId: ticket.id,
+    eventId: ticket.eventId,
+    fromOwner: body.owner,
+    friendEmail: email,
+    createdAt: Date.now(),
+    status: "pending",
+    claimedBy: null,
+  };
+  state.claims.push(claim);
+  return claim;
+}
+
+function claimTicket(state, body) {
+  state.claims ??= [];
+  const claim = state.claims.find((item) => item.token === body.token && item.status === "pending");
+  if (!claim) throw new Error("That claim link is closed or already used.");
+  const email = String(body.friendEmail || "").trim().toLowerCase();
+  if (claim.friendEmail !== email) throw new Error("This claim was sent to a different email.");
+  const ticket = state.tickets.find((t) => t.id === claim.ticketId);
+  if (!ticket || ticket.owner !== claim.fromOwner) throw new Error("The buyer no longer holds this ticket.");
+  if (ticket.owner === body.newOwner) throw new Error("This ticket is already in that wallet.");
+  const event = state.events.find((e) => e.id === ticket.eventId);
+  const blocked = transferBlock(event, ticket);
+  if (blocked) throw new Error(blocked);
+  const hash = identityHash(email);
+  const counts = ticket.kind === "seat" || ticket.kind === "ga";
+  const walletCount = state.tickets.filter((t) => t.eventId === event.id && t.owner === body.newOwner && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length;
+  const idCount = state.tickets.filter((t) => t.eventId === event.id && t.identityHash === hash && t.status !== "void" && (t.kind === "seat" || t.kind === "ga")).length;
+  if (counts && walletCount >= event.maxPerWallet) throw new Error("This wallet already has its share.");
+  if (counts && idCount >= event.maxPerIdentity) throw new Error("This identity already has its share.");
+  ticket.owner = body.newOwner;
+  ticket.ownerLabel = body.newLabel || email;
+  ticket.identityHash = hash;
+  ticket.status = "active";
+  ticket.listPriceLamports = 0;
+  ticket.enteredBy = null;
+  ticket.reentryCount = 0;
+  claim.status = "claimed";
+  claim.claimedBy = body.newOwner;
+  return ticket;
 }
 
 function loadLedger() {
@@ -333,7 +423,35 @@ const server = http.createServer(async (req, res) => {
         // local demo, a test key still records the sale as card after the dry path.
         console.log("[stripe-test] checkout requested; local demo fulfills after test-mode intent");
       }
-      const ticket = buySeat(ledger, body);
+      const tickets = buyMany(ledger, body);
+      saveLedger(ledger);
+      return send(res, 200, { ticket: tickets[0], tickets, state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/claim/create") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      const claim = createClaim(ledger, body);
+      saveLedger(ledger);
+      return send(res, 200, { claim, state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/claim/revoke") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      const ticket = ledger.tickets.find((t) => t.id === body.ticketId);
+      if (!ticket || ticket.owner !== body.owner) throw new Error("You do not hold this ticket.");
+      const claim = (ledger.claims || []).find((item) => item.ticketId === body.ticketId && item.status === "pending");
+      if (!claim) throw new Error("There is no open claim to take back.");
+      claim.status = "revoked";
+      saveLedger(ledger);
+      return send(res, 200, { state: ledger });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/claim") {
+      const body = await readBody(req);
+      ledger = loadLedger();
+      const ticket = claimTicket(ledger, body);
       saveLedger(ledger);
       return send(res, 200, { ticket, state: ledger });
     }
@@ -359,6 +477,7 @@ const server = http.createServer(async (req, res) => {
       if (ticket.owner !== body.owner) throw new Error("You do not hold this ticket.");
       const blocked = transferBlock(event, ticket, now);
       if (blocked) throw new Error(blocked);
+      revokePending(ledger, ticket.id);
       ticket.owner = body.newOwner;
       ticket.ownerLabel = body.newLabel || body.newOwner;
       ticket.status = "active";
@@ -380,6 +499,7 @@ const server = http.createServer(async (req, res) => {
       const blocked = transferBlock(event, ticket);
       if (blocked) throw new Error(blocked);
       if (Number(body.price) > resaleCap(event, ticket.facePaidLamports)) throw new Error("That price is above the artist's cap.");
+      revokePending(ledger, ticket.id);
       ticket.status = "listed";
       ticket.listPriceLamports = Number(body.price);
       saveLedger(ledger);

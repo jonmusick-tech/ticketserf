@@ -12,8 +12,11 @@ TicketSerf is three pieces that can be run separately.
 - `#/artist` events, rules, passes, payouts
 - `#/venue` seat maps, staff, entry counts
 - `#/gate` scanner
+- `#/claim/:token` friend claim
 
 When the API is reachable, the site uses it. When it is not, the site falls back to a rehearsal ledger in the browser and says so. The GitHub Pages build sets `VITE_DEMO=1`, skips the API, uses Stripe dry-run, and shows the banner “Demo, devnet/test only, no real money.” Hash routes and a `/ticketserf/` base path keep that static host working on a phone. Pages publishes only the Actions artifact from `app/dist`. A root `.nojekyll` file keeps a branch build from treating the repository as a Jekyll site.
+
+The site is an installable PWA. A service worker caches the shell so a loaded ticket can still draw its rotating code with the network off. The gate keeps a cached ticket list for the same reason. Checkout still needs a connection. Friend claims are described in [docs/CLAIMS.md](CLAIMS.md).
 
 ## Server
 

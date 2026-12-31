@@ -177,6 +177,7 @@ export function seedState(): LedgerState {
     tickets: [],
     sales: [],
     punches: [],
+    claims: [],
     protocolFeeLamports: FEE,
   };
 }

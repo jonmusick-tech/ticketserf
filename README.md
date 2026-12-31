@@ -13,16 +13,19 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - Discrete seats with an all-in price: face plus a dust protocol fee.
 - Artist resale rules: face value, cap, royalty, transfer window, or lock.
 - Per-wallet and per-identity purchase limits.
+- Group checkout: several seats, adjacent-seat suggestions, one all-in total.
+- Send a ticket to a friend with a claim link. The friend opens an email wallet and claims it. Until then the buyer still holds it. The demo shows the link instead of sending mail.
 - Drawing mode for a hot show.
 - Soft wallet from an email. Sign-in opens immediately. A passkey is an optional button afterwards, and a dismissed or missing prompt leaves the wallet signed in. No seed phrase in the demo path.
 - Card dry-run or Stripe test checkout, and devnet SOL purchase against the program.
 - Rotating, wallet-signed gate codes, shown as a high-contrast QR. The gate can scan with the phone camera. Paste stays as a fallback.
+- Installable PWA. A loaded ticket can show its rotating code with no network. The gate can check that code against a cached ticket list and sync punches later. Buying still needs a connection.
 - Admission puts the ticket inside. Transfers stay locked while the holder is inside or out on a pass, and during the door window before the show.
 - Re-entry for the same wallet, with artist rules for off, unlimited, or a maximum number of returns.
 - Venue CSV seat import, gate-staff assignment, and entry counts.
 - Deterministic ticket art generated from event data.
 - Program tests for mint, resale cap, transfer, admission, re-entry, and wallet limits.
-- Browser tests for fan, artist, venue, and gate.
+- Browser tests for fan, artist, venue, gate, group checkout, friend claims, and an offline ticket.
 
 ## What is deliberately unfinished
 
@@ -30,6 +33,7 @@ Sample artists and rooms only: The Lantern Hours, Marisol Venn, Copper Kite, Nor
 - The drawing records entries. It does not yet publish a verifiable random award.
 - Squads multisig is the documented authority model. The demo signs with a local key.
 - Offline gates can conflict. See [docs/GATE.md](docs/GATE.md).
+- Production claim mail is documented, not wired. See [docs/CLAIMS.md](docs/CLAIMS.md).
 - Legal constraints are flagged, not solved. See [docs/LEGAL.md](docs/LEGAL.md).
 
 ## Run the demo
@@ -64,8 +68,8 @@ Copy `.env.example` to `.env` only if you want Stripe test keys. Never commit th
 ## Walkthrough
 
 1. Open **Shows**. Each card shows the all-in price before you pick a seat.
-2. Open **Lantern Hours**, continue with the sample email, pick `ORCH-A1`, and pay by card. Without Stripe keys the server logs a dry-run and still issues the demo ticket.
-3. Open **fan**. The ticket art is generated from the event. The gate code is a high-contrast QR and rotates about every 30 seconds. Turn the brightness up for the door camera.
+2. Open **Lantern Hours**, continue with the sample email, pick `ORCH-A1`, add the seat beside it if you want a pair, and pay by card. The checkout shows one all-in total. Without Stripe keys the server logs a dry-run and still issues the demo tickets. Buying needs a connection.
+3. Open **fan**. The ticket art is generated from the event. The gate code is a high-contrast QR and rotates about every 30 seconds. Turn the brightness up for the door camera. **Send to a friend** prints a claim link. The friend opens it, continues with the email it was sent to, and the ticket moves. Until then you can still show it or take the claim back.
 4. Open **gate**, clock in, and scan or paste the gate code. The first scan admits the fan and the ticket goes inside. The same code again is rejected while the ticket is inside. A pass-out scan lets the same wallet come back if the show allows re-entry.
 5. Open **artist** to set resale rules, door rules, issue a backstage pass, and read sales.
 6. Open **venue** to import a CSV seat map and see admissions.
@@ -114,6 +118,7 @@ scripts/demo.sh      one-command local demo
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/COSTS.md](docs/COSTS.md)
 - [docs/GATE.md](docs/GATE.md)
+- [docs/CLAIMS.md](docs/CLAIMS.md)
 - [docs/ANTI_SCALPING.md](docs/ANTI_SCALPING.md)
 - [docs/COMPLAINTS.md](docs/COMPLAINTS.md) — public complaints and citations
 - [docs/LEGAL.md](docs/LEGAL.md) — not legal advice

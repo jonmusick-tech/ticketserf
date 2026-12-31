@@ -58,9 +58,25 @@ Two scanners can see a ticket that has not entered at the same moment.
 
 ## Offline tolerance
 
-If the phone reports itself offline, the gate queues the scan locally and applies it to the cached ledger so the same phone will not admit the ticket twice. When the radio returns, "Sync offline punches" replays the queue.
+The fan app is an installable PWA. After a ticket has been loaded, the rotating gate code is signed on the phone from the wallet key and the current time window. That signature does not need the network. The fan page shows **Offline, ticket ready** when the radio is down and a ticket is already on the phone.
+
+The gate caches the event ticket list, including each holder public key, on the last successful fetch. Offline, it verifies the signature against that cache and records the punch locally. When the radio returns, queued punches sync to the shared ledger. **Buying still needs a connection.** The seat map says so, and checkout stays closed while the phone is offline.
+
+If the phone reports itself offline, the gate queues the scan locally and applies it to the cached ledger so the same phone will not admit the ticket twice. When the radio returns, "Sync offline punches" replays the queue. The app also tries that replay when the browser comes back online.
 
 The cache is only as fresh as the last successful fetch. A ticket transferred after the cache was taken can be rejected or admitted for the previous holder until sync. Venues that care about that case should keep the door online, or refresh the cache at doors-open.
+
+## Multi-gate offline double entry
+
+Two doors that are both offline do not see each other's punches. The same ticket can be admitted at gate A and, a minute later, at gate B. Each phone believes it was first. That is the double-entry risk.
+
+Mitigations that fit this design:
+
+- **Per-gate seat ranges.** Give each door a slice of the room, such as orchestra left versus balcony, and reject a seat outside that slice even when the signature is valid. A fan who walks to the wrong door is sent to the right one. Two offline doors then cannot both own the same seat.
+- **Short sync intervals.** When any radio is available, sync punches often, on the order of tens of seconds, so a second door learns about an admission quickly. A door that has been offline longer than that interval should treat a repeat scan as suspect and call the desk.
+- **Local mesh or Bluetooth sync, future work.** Doors in the same building could share punches directly, without waiting for the venue uplink. This proof of concept does not implement that mesh. Until it exists, seat ranges and short sync intervals are the practical controls.
+
+A single offline phone still rejects a second scan of a ticket it already admitted. The gap is only between phones that cannot talk to each other.
 
 ## What the rotating code does not do
 

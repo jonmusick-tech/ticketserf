@@ -2,6 +2,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import nacl from "tweetnacl";
 
 const STORE = "ticketserf.softwallet.v1";
+const DIRECTORY = "ticketserf.softwallets.v1";
 
 export interface SoftWallet {
   address: string;
@@ -25,17 +26,38 @@ export function getSoftWallet(): SoftWallet | null {
 }
 
 /** POC soft wallet. The secret stays in this browser. Not a custody product. */
+function directory(): Record<string, SoftWallet> {
+  try {
+    return JSON.parse(localStorage.getItem(DIRECTORY) || "{}") as Record<string, SoftWallet>;
+  } catch {
+    return {};
+  }
+}
+
+function remember(wallet: SoftWallet) {
+  const all = directory();
+  all[wallet.email] = wallet;
+  localStorage.setItem(DIRECTORY, JSON.stringify(all));
+  localStorage.setItem(STORE, JSON.stringify(wallet));
+}
+
 export function ensureSoftWallet(email: string): SoftWallet {
+  const normalized = email.trim().toLowerCase();
   const existing = load();
-  if (existing && existing.email === email.trim().toLowerCase()) return existing;
+  if (existing) remember(existing);
+  const known = directory()[normalized];
+  if (known) {
+    localStorage.setItem(STORE, JSON.stringify(known));
+    return known;
+  }
   const kp = Keypair.generate();
   const wallet: SoftWallet = {
     address: kp.publicKey.toBase58(),
     secretKey: Array.from(kp.secretKey),
-    email: email.trim().toLowerCase(),
+    email: normalized,
     createdAt: Date.now(),
   };
-  localStorage.setItem(STORE, JSON.stringify(wallet));
+  remember(wallet);
   return wallet;
 }
 

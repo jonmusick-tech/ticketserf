@@ -99,12 +99,25 @@ export interface PunchRecord {
   reason?: string;
 }
 
+export interface ClaimRecord {
+  id: string;
+  token: string;
+  ticketId: string;
+  eventId: string;
+  fromOwner: string;
+  friendEmail: string;
+  createdAt: number;
+  status: "pending" | "claimed" | "revoked";
+  claimedBy: string | null;
+}
+
 export interface LedgerState {
   events: EventRecord[];
   venues: VenueMap[];
   tickets: TicketRecord[];
   sales: SaleRecord[];
   punches: PunchRecord[];
+  claims: ClaimRecord[];
   protocolFeeLamports: number;
 }
 
